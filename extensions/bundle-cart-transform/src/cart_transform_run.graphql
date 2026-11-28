@@ -1,0 +1,20 @@
+query CartTransformRunInput {
+  presentmentCurrencyRate
+  cart {
+    lines {
+      id
+      quantity
+      merchandise {
+        __typename
+        ... on ProductVariant {
+          id
+          product {
+            bundleConfig: metafield(namespace: "bundles_app", key: "config") {
+              jsonValue
+            }
+          }
+        }
+      }
+    }
+  }
+}

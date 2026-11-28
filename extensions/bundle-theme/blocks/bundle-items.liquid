@@ -1,0 +1,96 @@
+{%- liquid
+  assign bundle_product = block.settings.product | default: product
+  assign components = bundle_product.metafields.bundles_app.components.value
+  assign config = bundle_product.metafields.bundles_app.config.value
+-%}
+
+{%- if components != blank -%}
+  {%- liquid
+    assign total_value = 0
+    assign bundle_price = bundle_product.selected_or_first_available_variant.price
+  -%}
+  <div class="bundle-items" style="--bundle-accent: {{ block.settings.accent_color }}; --bundle-columns: {{ block.settings.columns }};">
+    {%- if block.settings.heading != blank -%}
+      <h3 class="bundle-items__heading">{{ block.settings.heading }}</h3>
+    {%- else -%}
+      <h3 class="bundle-items__heading">{{ 'bundle.heading' | t }}</h3>
+    {%- endif -%}
+
+    <ul class="bundle-items__list" role="list">
+      {%- for variant in components -%}
+        {%- liquid
+          assign qty = config.components[forloop.index0].quantity | default: 1
+          assign line_value = variant.price | times: qty
+          assign total_value = total_value | plus: line_value
+          assign image = variant.image | default: variant.product.featured_image
+        -%}
+        <li class="bundle-items__item">
+          <a class="bundle-items__link" href="{{ variant.url }}">
+            <div class="bundle-items__media">
+              {%- if image -%}
+                {{ image | image_url: width: 400 | image_tag: loading: 'lazy', alt: variant.product.title, sizes: '(min-width: 750px) 200px, 45vw' }}
+              {%- else -%}
+                {{ 'product-1' | placeholder_svg_tag: 'bundle-items__placeholder' }}
+              {%- endif -%}
+              {%- if qty > 1 -%}
+                <span class="bundle-items__qty">x{{ qty }}</span>
+              {%- endif -%}
+            </div>
+            <div class="bundle-items__info">
+              <span class="bundle-items__title">{{ variant.product.title }}</span>
+              {%- unless variant.product.has_only_default_variant -%}
+                <span class="bundle-items__variant">{{ variant.title }}</span>
+              {%- endunless -%}
+              {%- if block.settings.show_item_prices -%}
+                <span class="bundle-items__price">{{ variant.price | money }}</span>
+              {%- endif -%}
+            </div>
+          </a>
+        </li>
+      {%- endfor -%}
+    </ul>
+
+    {%- if block.settings.show_summary -%}
+      <div class="bundle-items__summary">
+        {%- if total_value > bundle_price -%}
+          <div class="bundle-items__row">
+            <span>{{ 'bundle.total_value' | t }}</span>
+            <s class="bundle-items__compare">{{ total_value | money }}</s>
+          </div>
+        {%- endif -%}
+        <div class="bundle-items__row bundle-items__row--final">
+          <span>{{ 'bundle.bundle_price' | t }}</span>
+          <strong>{{ bundle_price | money }}</strong>
+        </div>
+        {%- if total_value > bundle_price -%}
+          {%- assign savings = total_value | minus: bundle_price -%}
+          <div class="bundle-items__savings">
+            {{ 'bundle.you_save' | t }} {{ savings | money }}
+            ({{ savings | times: 100.0 | divided_by: total_value | round }}%)
+          </div>
+        {%- endif -%}
+      </div>
+    {%- endif -%}
+  </div>
+  {{ 'bundle-items.css' | asset_url | stylesheet_tag }}
+{%- elsif request.design_mode -%}
+  <p style="padding:1rem;border:1px dashed #999;border-radius:8px;">
+    Bundle: este producto no tiene componentes. Crea el bundle desde la app o selecciona un producto bundle en la configuración del bloque.
+  </p>
+{%- endif -%}
+
+{% schema %}
+{
+  "name": "Bundle: productos incluidos",
+  "target": "section",
+  "enabled_on": { "templates": ["product"] },
+  "settings": [
+    { "type": "product", "id": "product", "label": "Producto bundle", "autofill": true },
+    { "type": "text", "id": "heading", "label": "Título", "default": "Este bundle incluye" },
+    { "type": "range", "id": "columns", "label": "Columnas (escritorio)", "min": 2, "max": 5, "step": 1, "default": 3 },
+    { "type": "checkbox", "id": "show_item_prices", "label": "Mostrar precio de cada producto", "default": true },
+    { "type": "checkbox", "id": "show_summary", "label": "Mostrar resumen de precio y ahorro", "default": true },
+    { "type": "color", "id": "accent_color", "label": "Color de acento", "default": "#0a7d33" }
+  ]
+}
+{% endschema %}
