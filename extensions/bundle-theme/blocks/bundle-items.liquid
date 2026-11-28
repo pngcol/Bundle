@@ -1,14 +1,11 @@
 {%- liquid
   assign bundle_product = block.settings.product | default: product
-  assign components = bundle_product.metafields.bundles_app.components.value
+  assign bundle_items = bundle_product.metafields.bundles_app.products.value
   assign config = bundle_product.metafields.bundles_app.config.value
+  assign bundle_variant = bundle_product.selected_or_first_available_variant
 -%}
 
-{%- if components != blank -%}
-  {%- liquid
-    assign total_value = 0
-    assign bundle_price = bundle_product.selected_or_first_available_variant.price
-  -%}
+{%- if bundle_items != blank -%}
   <div class="bundle-items" style="--bundle-accent: {{ block.settings.accent_color }}; --bundle-columns: {{ block.settings.columns }};">
     {%- if block.settings.heading != blank -%}
       <h3 class="bundle-items__heading">{{ block.settings.heading }}</h3>
@@ -17,18 +14,37 @@
     {%- endif -%}
 
     <ul class="bundle-items__list" role="list">
-      {%- for variant in components -%}
+      {%- for item in bundle_items -%}
         {%- liquid
-          assign qty = config.components[forloop.index0].quantity | default: 1
-          assign line_value = variant.price | times: qty
-          assign total_value = total_value | plus: line_value
-          assign image = variant.image | default: variant.product.featured_image
+          assign item_config = config.items[forloop.index0]
+          assign qty = item_config.quantity | default: 1
+          assign is_choice = false
+          if item_config.variantIds.size > 1
+            assign is_choice = true
+          endif
+
+          assign fixed_variant = nil
+          unless is_choice
+            assign fixed_id = item_config.variantIds | first | split: '/' | last
+            for v in item.variants
+              assign v_id = v.id | append: ''
+              if v_id == fixed_id
+                assign fixed_variant = v
+                break
+              endif
+            endfor
+          endunless
+
+          assign image = item.featured_image
+          if fixed_variant and fixed_variant.image
+            assign image = fixed_variant.image
+          endif
         -%}
         <li class="bundle-items__item">
-          <a class="bundle-items__link" href="{{ variant.url }}">
+          <a class="bundle-items__link" href="{{ item.url }}">
             <div class="bundle-items__media">
               {%- if image -%}
-                {{ image | image_url: width: 400 | image_tag: loading: 'lazy', alt: variant.product.title, sizes: '(min-width: 750px) 200px, 45vw' }}
+                {{ image | image_url: width: 400 | image_tag: loading: 'lazy', alt: item.title, sizes: '(min-width: 750px) 200px, 45vw' }}
               {%- else -%}
                 {{ 'product-1' | placeholder_svg_tag: 'bundle-items__placeholder' }}
               {%- endif -%}
@@ -37,12 +53,18 @@
               {%- endif -%}
             </div>
             <div class="bundle-items__info">
-              <span class="bundle-items__title">{{ variant.product.title }}</span>
-              {%- unless variant.product.has_only_default_variant -%}
-                <span class="bundle-items__variant">{{ variant.title }}</span>
-              {%- endunless -%}
+              <span class="bundle-items__title">{{ item.title }}</span>
+              {%- if is_choice -%}
+                <span class="bundle-items__variant bundle-items__choice">{{ 'bundle.choose' | t: option: item_config.optionName | downcase }}</span>
+              {%- elsif fixed_variant and fixed_variant.title != 'Default Title' -%}
+                <span class="bundle-items__variant">{{ fixed_variant.title }}</span>
+              {%- endif -%}
               {%- if block.settings.show_item_prices -%}
-                <span class="bundle-items__price">{{ variant.price | money }}</span>
+                {%- if fixed_variant -%}
+                  <span class="bundle-items__price">{{ fixed_variant.price | money }}</span>
+                {%- else -%}
+                  <span class="bundle-items__price">{{ item.price | money }}</span>
+                {%- endif -%}
               {%- endif -%}
             </div>
           </a>
@@ -51,6 +73,10 @@
     </ul>
 
     {%- if block.settings.show_summary -%}
+      {%- liquid
+        assign bundle_price = bundle_variant.price
+        assign total_value = bundle_variant.compare_at_price | default: 0
+      -%}
       <div class="bundle-items__summary">
         {%- if total_value > bundle_price -%}
           <div class="bundle-items__row">

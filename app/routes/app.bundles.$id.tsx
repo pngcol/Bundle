@@ -12,7 +12,8 @@ import {
   deleteBundle,
   getBundle,
   saveBundle,
-  type BundleComponentView,
+  MAX_CHOICE_ITEMS,
+  type BundleItem,
   type SaveBundleInput,
 } from "../bundles.server";
 
@@ -28,7 +29,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         descriptionHtml: "",
         status: "ACTIVE",
         finalPrice: "",
-        components: [] as BundleComponentView[],
+        image: null as string | null,
+        items: [] as BundleItem[],
       },
     };
   }
@@ -49,10 +51,12 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
     }
 
     const payload = JSON.parse(String(form.get("payload"))) as SaveBundleInput;
-    const id = await saveBundle(admin, {
-      ...payload,
-      id: params.id === "new" ? undefined : toGid(params.id!),
-    });
+    const image = form.get("image");
+    const id = await saveBundle(
+      admin,
+      { ...payload, id: params.id === "new" ? undefined : toGid(params.id!) },
+      image instanceof File ? image : null,
+    );
     if (params.id === "new") {
       return redirect(`/app/bundles/${id.split("/").pop()}?created=1`);
     }
@@ -62,21 +66,30 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   }
 };
 
+type PickerImage = { originalSrc?: string; url?: string } | null | undefined;
 type PickerVariant = {
   id: string;
   title: string;
   price: string;
-  image?: { originalSrc?: string; url?: string } | null;
+  image?: PickerImage;
 };
 type PickerProduct = {
   id: string;
   title: string;
-  images?: { originalSrc?: string; url?: string }[];
+  images?: PickerImage[];
+  options?: { name: string }[];
   variants: PickerVariant[];
 };
 
+const imgUrl = (img: PickerImage) => img?.originalSrc ?? img?.url ?? null;
+
 const money = (n: number) =>
-  n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  n.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+const isDefaultTitle = (t: string) => !t || t === "Default Title";
 
 export default function BundleEditor() {
   const { bundle } = useLoaderData<typeof loader>();
@@ -89,13 +102,29 @@ export default function BundleEditor() {
   const [description, setDescription] = useState(
     bundle.descriptionHtml.replace(/<[^>]+>/g, ""),
   );
-  const [status, setStatus] = useState(bundle.status === "DRAFT" ? "DRAFT" : "ACTIVE");
+  const [status, setStatus] = useState(
+    bundle.status === "DRAFT" ? "DRAFT" : "ACTIVE",
+  );
   const [finalPrice, setFinalPrice] = useState(bundle.finalPrice);
-  const [components, setComponents] = useState<BundleComponentView[]>(bundle.components);
+  const [items, setItems] = useState<BundleItem[]>(bundle.items);
   const [useComponentImages, setUseComponentImages] = useState(true);
+  const [imageFile, setImageFile] = useState<File | null>(null);
 
-  const saving = fetcher.state !== "idle" && fetcher.formData?.get("intent") === "save";
-  const deleting = fetcher.state !== "idle" && fetcher.formData?.get("intent") === "delete";
+  const imagePreview = useMemo(
+    () => (imageFile ? URL.createObjectURL(imageFile) : null),
+    [imageFile],
+  );
+  useEffect(
+    () => () => {
+      if (imagePreview) URL.revokeObjectURL(imagePreview);
+    },
+    [imagePreview],
+  );
+
+  const saving =
+    fetcher.state !== "idle" && fetcher.formData?.get("intent") === "save";
+  const deleting =
+    fetcher.state !== "idle" && fetcher.formData?.get("intent") === "delete";
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("created")) {
@@ -105,17 +134,36 @@ export default function BundleEditor() {
 
   useEffect(() => {
     if (fetcher.state !== "idle" || !fetcher.data) return;
-    if (fetcher.data.ok) shopify.toast.show("Bundle guardado");
-    else if (fetcher.data.error) shopify.toast.show(fetcher.data.error, { isError: true });
+    if (fetcher.data.ok) {
+      shopify.toast.show("Bundle guardado");
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- limpiar el archivo ya subido
+      setImageFile(null);
+    } else if (fetcher.data.error) {
+      shopify.toast.show(fetcher.data.error, { isError: true });
+    }
   }, [fetcher.state, fetcher.data, shopify]);
 
+  // Valor por separado: el más barato de cada producto elegible.
   const originalTotal = useMemo(
-    () => components.reduce((s, c) => s + c.price * c.quantity, 0),
-    [components],
+    () =>
+      items.reduce(
+        (s, i) => s + Math.min(...i.variants.map((v) => v.price)) * i.quantity,
+        0,
+      ),
+    [items],
+  );
+  const hasPriceRange = items.some(
+    (i) => new Set(i.variants.map((v) => v.price)).size > 1,
+  );
+  const choiceCount = items.filter((i) => i.variants.length > 1).length;
+  const combinations = items.reduce(
+    (n, i) => n * Math.max(1, i.variants.length),
+    1,
   );
   const priceNumber = Number(finalPrice);
   const savings = originalTotal - (Number.isFinite(priceNumber) ? priceNumber : 0);
-  const savingsPct = originalTotal > 0 ? Math.round((savings / originalTotal) * 100) : 0;
+  const savingsPct =
+    originalTotal > 0 ? Math.round((savings / originalTotal) * 100) : 0;
 
   async function pickProducts() {
     const selected = (await shopify.resourcePicker({
@@ -123,37 +171,43 @@ export default function BundleEditor() {
       multiple: true,
       action: "select",
       filter: { variants: true, draft: false, archived: false },
-      selectionIds: groupSelection(components),
+      selectionIds: items.map((i) => ({
+        id: i.productId,
+        variants: i.variants.map((v) => ({ id: v.variantId })),
+      })),
     })) as unknown as PickerProduct[] | undefined;
     if (!selected) return;
 
-    const next: BundleComponentView[] = [];
-    for (const product of selected) {
-      const productImage = product.images?.[0]?.originalSrc ?? product.images?.[0]?.url ?? null;
-      for (const variant of product.variants) {
-        const existing = components.find((c) => c.variantId === variant.id);
-        next.push({
-          variantId: variant.id,
+    setItems(
+      selected.map((product) => {
+        const existing = items.find((i) => i.productId === product.id);
+        const productImage = imgUrl(product.images?.[0]);
+        const options = (product.options ?? []).filter(
+          (o) => o.name !== "Title",
+        );
+        return {
           productId: product.id,
           productTitle: product.title,
-          variantTitle: variant.title,
-          image: variant.image?.originalSrc ?? variant.image?.url ?? productImage,
-          price: Number(variant.price),
+          image: productImage,
           quantity: existing?.quantity ?? 1,
-        });
-      }
-    }
-    setComponents(next);
+          optionName:
+            existing?.optionName ??
+            (options.length === 1 ? options[0].name : product.title),
+          variants: product.variants.map((v) => ({
+            variantId: v.id,
+            title: v.title,
+            price: Number(v.price),
+            image: imgUrl(v.image) ?? productImage,
+          })),
+        };
+      }),
+    );
   }
 
-  function updateQuantity(variantId: string, value: string) {
-    const q = Math.max(1, Math.floor(Number(value) || 1));
-    setComponents((cs) => cs.map((c) => (c.variantId === variantId ? { ...c, quantity: q } : c)));
-  }
-
-  function removeComponent(variantId: string) {
-    setComponents((cs) => cs.filter((c) => c.variantId !== variantId));
-  }
+  const updateItem = (productId: string, patch: Partial<BundleItem>) =>
+    setItems((list) =>
+      list.map((i) => (i.productId === productId ? { ...i, ...patch } : i)),
+    );
 
   function save() {
     const payload: SaveBundleInput = {
@@ -167,26 +221,34 @@ export default function BundleEditor() {
       status: status as "ACTIVE" | "DRAFT",
       finalPrice: Number(finalPrice),
       useComponentImages,
-      components: components.map((c) => ({
-        variantId: c.variantId,
-        quantity: c.quantity,
-        price: c.price,
-        image: c.image,
-      })),
+      items,
     };
-    fetcher.submit(
-      { intent: "save", payload: JSON.stringify(payload) },
-      { method: "POST" },
-    );
+    const form = new FormData();
+    form.append("intent", "save");
+    form.append("payload", JSON.stringify(payload));
+    if (imageFile) form.append("image", imageFile);
+    fetcher.submit(form, { method: "POST", encType: "multipart/form-data" });
   }
 
   function remove() {
-    if (!confirm("¿Eliminar este bundle? El producto bundle se borrará de tu tienda.")) return;
+    if (
+      !confirm(
+        "¿Eliminar este bundle? El producto bundle se borrará de tu tienda.",
+      )
+    )
+      return;
     fetcher.submit({ intent: "delete" }, { method: "POST" });
   }
 
+  const tooManyChoices = choiceCount > MAX_CHOICE_ITEMS;
   const canSave =
-    title.trim().length > 0 && components.length > 0 && finalPrice !== "" && priceNumber >= 0;
+    title.trim().length > 0 &&
+    items.length > 0 &&
+    finalPrice !== "" &&
+    priceNumber >= 0 &&
+    !tooManyChoices;
+
+  const currentImage = imagePreview ?? bundle.image;
 
   return (
     <s-page heading={isNew ? "Nuevo bundle" : title || "Bundle"}>
@@ -238,54 +300,120 @@ export default function BundleEditor() {
 
       <s-section heading="Productos del bundle">
         <s-stack gap="base">
-          {components.length === 0 ? (
-            <s-paragraph color="subdued">
-              Selecciona los productos que formarán parte del bundle.
-            </s-paragraph>
-          ) : (
+          <s-paragraph color="subdued">
+            Si eliges varias variantes de un producto (por ejemplo varios
+            sabores), el cliente podrá escoger cuál quiere en la tienda.
+          </s-paragraph>
+          {items.length > 0 && (
             <s-stack gap="small">
-              {components.map((c) => (
-                <s-box
-                  key={c.variantId}
-                  padding="small"
-                  borderWidth="base"
-                  borderRadius="base"
-                >
-                  <s-grid gridTemplateColumns="64px 1fr 110px auto" gap="base" alignItems="center">
-                    <s-thumbnail src={c.image ?? undefined} alt={c.productTitle} size="base" />
-                    <s-stack gap="small-500">
-                      <s-text type="strong">{c.productTitle}</s-text>
-                      {c.variantTitle && c.variantTitle !== "Default Title" && (
-                        <s-text color="subdued">{c.variantTitle}</s-text>
+              {items.map((item) => {
+                const isChoice = item.variants.length > 1;
+                const prices = item.variants.map((v) => v.price);
+                const minPrice = Math.min(...prices);
+                return (
+                  <s-box
+                    key={item.productId}
+                    padding="small"
+                    borderWidth="base"
+                    borderRadius="base"
+                  >
+                    <s-stack gap="small">
+                      <s-grid
+                        gridTemplateColumns="64px 1fr 110px auto"
+                        gap="base"
+                        alignItems="center"
+                      >
+                        <s-thumbnail
+                          src={item.image ?? undefined}
+                          alt={item.productTitle}
+                          size="base"
+                        />
+                        <s-stack gap="small-500">
+                          <s-text type="strong">{item.productTitle}</s-text>
+                          {!isChoice &&
+                            !isDefaultTitle(item.variants[0].title) && (
+                              <s-text color="subdued">
+                                {item.variants[0].title}
+                              </s-text>
+                            )}
+                          <s-text color="subdued">
+                            {new Set(prices).size > 1 ? "Desde " : ""}
+                            {money(minPrice)} c/u
+                          </s-text>
+                        </s-stack>
+                        <s-number-field
+                          label="Cantidad"
+                          labelAccessibilityVisibility="exclusive"
+                          min={1}
+                          step={1}
+                          value={String(item.quantity)}
+                          onInput={(e) =>
+                            updateItem(item.productId, {
+                              quantity: Math.max(
+                                1,
+                                Math.floor(Number(e.currentTarget.value) || 1),
+                              ),
+                            })
+                          }
+                        />
+                        <s-button
+                          variant="tertiary"
+                          icon="delete"
+                          accessibilityLabel={`Quitar ${item.productTitle}`}
+                          onClick={() =>
+                            setItems((list) =>
+                              list.filter((i) => i.productId !== item.productId),
+                            )
+                          }
+                        />
+                      </s-grid>
+                      {isChoice && (
+                        <s-box
+                          padding="small"
+                          background="subdued"
+                          borderRadius="base"
+                        >
+                          <s-stack gap="small">
+                            <s-text-field
+                              label="El cliente elige (nombre de la opción)"
+                              value={item.optionName}
+                              placeholder="Ej. Sabor"
+                              onInput={(e) =>
+                                updateItem(item.productId, {
+                                  optionName: e.currentTarget.value,
+                                })
+                              }
+                            />
+                            <s-stack direction="inline" gap="small-300">
+                              {item.variants.map((v) => (
+                                <s-badge key={v.variantId}>{v.title}</s-badge>
+                              ))}
+                            </s-stack>
+                          </s-stack>
+                        </s-box>
                       )}
-                      <s-text color="subdued">
-                        {money(c.price)} c/u · Subtotal {money(c.price * c.quantity)}
-                      </s-text>
                     </s-stack>
-                    <s-number-field
-                      label="Cantidad"
-                      labelAccessibilityVisibility="exclusive"
-                      min={1}
-                      step={1}
-                      value={String(c.quantity)}
-                      onInput={(e) =>
-                        updateQuantity(c.variantId, e.currentTarget.value)
-                      }
-                    />
-                    <s-button
-                      variant="tertiary"
-                      icon="delete"
-                      accessibilityLabel={`Quitar ${c.productTitle}`}
-                      onClick={() => removeComponent(c.variantId)}
-                    />
-                  </s-grid>
-                </s-box>
-              ))}
+                  </s-box>
+                );
+              })}
             </s-stack>
+          )}
+          {tooManyChoices && (
+            <s-banner tone="critical">
+              Máximo {MAX_CHOICE_ITEMS} productos con opción a elegir. Deja una
+              sola variante en los demás.
+            </s-banner>
+          )}
+          {choiceCount > 0 && !tooManyChoices && (
+            <s-text color="subdued">
+              Se crearán {combinations} combinaciones (variantes del bundle).
+            </s-text>
           )}
           <s-stack direction="inline" gap="base">
             <s-button onClick={pickProducts} icon="plus">
-              {components.length ? "Agregar / cambiar productos" : "Seleccionar productos"}
+              {items.length
+                ? "Agregar / cambiar productos y variantes"
+                : "Seleccionar productos"}
             </s-button>
           </s-stack>
         </s-stack>
@@ -298,17 +426,22 @@ export default function BundleEditor() {
             value={finalPrice}
             min={0}
             onInput={(e) => setFinalPrice(e.currentTarget.value)}
-            details="Este es el precio que pagará el cliente por todo el bundle."
+            details="Este es el precio que pagará el cliente por todo el bundle, sin importar las variantes que elija."
           />
           <s-box padding="base" background="subdued" borderRadius="base">
             <s-stack gap="small-300">
               <s-stack direction="inline" justifyContent="space-between">
-                <s-text>Valor de los productos por separado</s-text>
+                <s-text>
+                  Valor de los productos por separado
+                  {hasPriceRange ? " (desde)" : ""}
+                </s-text>
                 <s-text>{money(originalTotal)}</s-text>
               </s-stack>
               <s-stack direction="inline" justifyContent="space-between">
                 <s-text>Precio del bundle</s-text>
-                <s-text type="strong">{finalPrice === "" ? "—" : money(priceNumber)}</s-text>
+                <s-text type="strong">
+                  {finalPrice === "" ? "—" : money(priceNumber)}
+                </s-text>
               </s-stack>
               {finalPrice !== "" && originalTotal > 0 && (
                 <s-stack direction="inline" justifyContent="space-between">
@@ -323,6 +456,37 @@ export default function BundleEditor() {
         </s-stack>
       </s-section>
 
+      <s-section slot="aside" heading="Imagen del bundle">
+        <s-stack gap="base">
+          {currentImage && (
+            <s-image
+              src={currentImage}
+              alt="Imagen del bundle"
+              aspectRatio="1/1"
+              objectFit="contain"
+              borderRadius="base"
+            />
+          )}
+          <s-drop-zone
+            label={currentImage ? "Cambiar imagen" : "Subir imagen"}
+            accept="image/*"
+            onChange={(e) => setImageFile(e.currentTarget.files[0] ?? null)}
+          />
+          {imageFile && (
+            <s-text color="subdued">
+              {imageFile.name} · se subirá al guardar
+            </s-text>
+          )}
+          {isNew && (
+            <s-checkbox
+              label="Agregar también las imágenes de los productos"
+              checked={useComponentImages || undefined}
+              onChange={(e) => setUseComponentImages(e.currentTarget.checked)}
+            />
+          )}
+        </s-stack>
+      </s-section>
+
       <s-section slot="aside" heading="Estado">
         <s-select
           label="Estado"
@@ -334,26 +498,19 @@ export default function BundleEditor() {
         </s-select>
       </s-section>
 
-      {isNew && (
-        <s-section slot="aside" heading="Imágenes">
-          <s-checkbox
-            label="Usar las imágenes de los productos como imágenes del bundle"
-            checked={useComponentImages || undefined}
-            onChange={(e) => setUseComponentImages(e.currentTarget.checked)}
-          />
-        </s-section>
-      )}
-
       {!isNew && (
         <s-section slot="aside" heading="Producto en Shopify">
           <s-stack gap="small">
             <s-paragraph>
-              El bundle es un producto normal de tu tienda. Puedes editar imágenes, SEO y colecciones desde el admin.
+              El bundle es un producto de tu tienda. Puedes editar más imágenes,
+              SEO y colecciones desde el admin.
             </s-paragraph>
             <s-button
               variant="secondary"
               onClick={() =>
-                shopify.intents?.invoke?.("edit:shopify/Product", { value: bundle.id! })
+                shopify.intents?.invoke?.("edit:shopify/Product", {
+                  value: bundle.id!,
+                })
               }
             >
               Abrir producto
@@ -368,21 +525,19 @@ export default function BundleEditor() {
   );
 }
 
-function groupSelection(components: BundleComponentView[]) {
-  const map = new Map<string, string[]>();
-  for (const c of components) {
-    map.set(c.productId, [...(map.get(c.productId) ?? []), c.variantId]);
-  }
-  return Array.from(map, ([id, variantIds]) => ({
-    id,
-    variants: variantIds.map((v) => ({ id: v })),
-  }));
-}
-
 function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (ch) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!,
+  return s.replace(
+    /[&<>"']/g,
+    (ch) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[ch]!,
   );
 }
 
-export const headers: HeadersFunction = (headersArgs) => boundary.headers(headersArgs);
+export const headers: HeadersFunction = (headersArgs) =>
+  boundary.headers(headersArgs);

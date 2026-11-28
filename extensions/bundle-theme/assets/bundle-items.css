@@ -29,3 +29,4 @@
 .bundle-items__row--final strong { font-size: 1.2em; }
 .bundle-items__compare { opacity: .6; }
 .bundle-items__savings { color: var(--bundle-accent); font-weight: 700; }
+.bundle-items__choice { color: var(--bundle-accent); opacity: 1; font-weight: 600; }

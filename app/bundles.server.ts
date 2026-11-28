@@ -4,26 +4,45 @@ import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 export const BUNDLE_TAG = "app-bundle";
 export const METAFIELD_NAMESPACE = "bundles_app";
 
-export type BundleComponentInput = {
+/** Máximo de productos con opción a elegir (Shopify permite 3 opciones). */
+export const MAX_CHOICE_ITEMS = 3;
+/** Máximo de combinaciones (variantes del bundle) que maneja la app. */
+export const MAX_COMBINATIONS = 250;
+
+type Admin = AdminApiContext;
+
+export type ItemVariant = {
   variantId: string;
-  quantity: number;
-  /** Precio unitario actual del componente (moneda de la tienda). */
+  title: string;
   price: number;
+  image: string | null;
 };
 
-export type BundleConfigComponent = {
-  variantId: string;
+/**
+ * Un producto dentro del bundle. Si tiene una sola variante es fijo; si tiene
+ * varias, el cliente elige cuál (por ejemplo el sabor) en la tienda.
+ */
+export type BundleItem = {
+  productId: string;
+  productTitle: string;
+  image: string | null;
   quantity: number;
+  /** Nombre de la opción que ve el cliente, p. ej. "Sabor". */
+  optionName: string;
+  variants: ItemVariant[];
 };
 
 export type BundleConfig = {
-  version: 1;
+  version: 2;
   finalPrice: string;
   originalTotal: string;
-  components: BundleConfigComponent[];
+  items: {
+    productId: string;
+    quantity: number;
+    optionName: string | null;
+    variantIds: string[];
+  }[];
 };
-
-type Admin = AdminApiContext;
 
 async function gql<T = any>(
   admin: Admin,
@@ -55,8 +74,8 @@ export async function ensureSetup(admin: Admin) {
     {
       name: "Productos del bundle",
       namespace: METAFIELD_NAMESPACE,
-      key: "components",
-      type: "list.variant_reference",
+      key: "products",
+      type: "list.product_reference",
       ownerType: "PRODUCT",
       access: { storefront: "PUBLIC_READ" },
     },
@@ -112,6 +131,21 @@ export type BundleListItem = {
   componentsCount: number;
 };
 
+function configItems(config: any): BundleConfig["items"] {
+  if (!config) return [];
+  if (Array.isArray(config.items)) return config.items;
+  // Versión 1: una entrada por variante fija.
+  if (Array.isArray(config.components)) {
+    return config.components.map((c: any) => ({
+      productId: "",
+      quantity: c.quantity,
+      optionName: null,
+      variantIds: [c.variantId],
+    }));
+  }
+  return [];
+}
+
 export async function listBundles(admin: Admin): Promise<BundleListItem[]> {
   const data = await gql(
     admin,
@@ -138,19 +172,9 @@ export async function listBundles(admin: Admin): Promise<BundleListItem[]> {
     image: p.featuredMedia?.preview?.image?.url ?? null,
     price: p.variants.nodes[0]?.price ?? "0",
     compareAtPrice: p.variants.nodes[0]?.compareAtPrice ?? null,
-    componentsCount: p.config?.jsonValue?.components?.length ?? 0,
+    componentsCount: configItems(p.config?.jsonValue).length,
   }));
 }
-
-export type BundleComponentView = {
-  variantId: string;
-  productId: string;
-  productTitle: string;
-  variantTitle: string;
-  image: string | null;
-  price: number;
-  quantity: number;
-};
 
 export type BundleView = {
   id: string;
@@ -158,7 +182,8 @@ export type BundleView = {
   descriptionHtml: string;
   status: string;
   finalPrice: string;
-  components: BundleComponentView[];
+  image: string | null;
+  items: BundleItem[];
 };
 
 export async function getBundle(
@@ -174,6 +199,7 @@ export async function getBundle(
         title
         descriptionHtml
         status
+        featuredMedia { preview { image { url } } }
         variants(first: 1) { nodes { id price } }
         config: metafield(namespace: "${METAFIELD_NAMESPACE}", key: "config") { jsonValue }
       }
@@ -183,11 +209,11 @@ export async function getBundle(
   const product = data.product;
   if (!product) return null;
 
-  const config: BundleConfig | undefined = product.config?.jsonValue;
-  const componentConfigs = config?.components ?? [];
-  let components: BundleComponentView[] = [];
+  const stored = configItems(product.config?.jsonValue);
+  const allVariantIds = stored.flatMap((i) => i.variantIds);
+  const byId = new Map<string, any>();
 
-  if (componentConfigs.length) {
+  if (allVariantIds.length) {
     const nodes = await gql(
       admin,
       `#graphql
@@ -206,26 +232,30 @@ export async function getBundle(
           }
         }
       }`,
-      { ids: componentConfigs.map((c) => c.variantId) },
+      { ids: allVariantIds },
     );
-    components = componentConfigs
-      .map((c, index) => {
-        const v = nodes.nodes[index];
-        if (!v) return null;
-        return {
-          variantId: v.id,
-          productId: v.product.id,
-          productTitle: v.product.title,
-          variantTitle: v.title,
-          image:
-            v.image?.url ??
-            v.product.featuredMedia?.preview?.image?.url ??
-            null,
-          price: Number(v.price),
-          quantity: c.quantity,
-        };
-      })
-      .filter(Boolean) as BundleComponentView[];
+    for (const v of nodes.nodes) if (v?.id) byId.set(v.id, v);
+  }
+
+  const items: BundleItem[] = [];
+  for (const s of stored) {
+    const variants = s.variantIds.map((vid) => byId.get(vid)).filter(Boolean);
+    if (!variants.length) continue;
+    const p = variants[0].product;
+    const productImage = p.featuredMedia?.preview?.image?.url ?? null;
+    items.push({
+      productId: p.id,
+      productTitle: p.title,
+      image: productImage,
+      quantity: s.quantity,
+      optionName: s.optionName ?? "Opción",
+      variants: variants.map((v: any) => ({
+        variantId: v.id,
+        title: v.title,
+        price: Number(v.price),
+        image: v.image?.url ?? productImage,
+      })),
+    });
   }
 
   return {
@@ -234,7 +264,8 @@ export async function getBundle(
     descriptionHtml: product.descriptionHtml ?? "",
     status: product.status,
     finalPrice: product.variants.nodes[0]?.price ?? "0",
-    components,
+    image: product.featuredMedia?.preview?.image?.url ?? null,
+    items,
   };
 }
 
@@ -244,37 +275,164 @@ export type SaveBundleInput = {
   descriptionHtml: string;
   status: "ACTIVE" | "DRAFT";
   finalPrice: number;
-  components: (BundleComponentInput & { image?: string | null })[];
+  items: BundleItem[];
   useComponentImages: boolean;
 };
 
-export async function saveBundle(admin: Admin, input: SaveBundleInput) {
+type Combination = {
+  optionValues: { optionName: string; name: string }[];
+  components: { id: string; quantity: number }[];
+  originalTotal: number;
+};
+
+/** Arma todas las combinaciones de variantes elegibles del bundle. */
+export function buildCombinations(items: BundleItem[]) {
+  const choiceItems = items.filter((i) => i.variants.length > 1);
+  if (choiceItems.length > MAX_CHOICE_ITEMS) {
+    throw new Error(
+      `Máximo ${MAX_CHOICE_ITEMS} productos con opción a elegir (Shopify permite 3 opciones por producto).`,
+    );
+  }
+
+  // Nombres de opción únicos: si se repiten, se agrega el nombre del producto.
+  const baseName = (item: BundleItem) =>
+    (item.optionName || "Opción").trim().slice(0, 200);
+  const counts = new Map<string, number>();
+  for (const item of choiceItems) {
+    const k = baseName(item).toLowerCase();
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const optionNames = new Map<BundleItem, string>();
+  for (const item of choiceItems) {
+    const name = baseName(item);
+    optionNames.set(
+      item,
+      (counts.get(name.toLowerCase())! > 1
+        ? `${name} (${item.productTitle})`
+        : name
+      ).slice(0, 255),
+    );
+  }
+
+  // Valores únicos dentro de cada opción.
+  const valueNames = new Map<string, string>();
+  for (const item of choiceItems) {
+    const seen = new Set<string>();
+    for (const v of item.variants) {
+      let name = v.title || "Variante";
+      let n = 2;
+      while (seen.has(name.toLowerCase())) name = `${v.title} ${n++}`;
+      seen.add(name.toLowerCase());
+      valueNames.set(v.variantId, name);
+    }
+  }
+
+  let combos: { picks: Map<BundleItem, ItemVariant> }[] = [
+    { picks: new Map() },
+  ];
+  for (const item of choiceItems) {
+    const next: typeof combos = [];
+    for (const c of combos) {
+      for (const v of item.variants) {
+        const picks = new Map(c.picks);
+        picks.set(item, v);
+        next.push({ picks });
+      }
+    }
+    combos = next;
+    if (combos.length > MAX_COMBINATIONS) {
+      throw new Error(
+        `Demasiadas combinaciones (${combos.length}). El máximo es ${MAX_COMBINATIONS}: elige menos variantes.`,
+      );
+    }
+  }
+
+  const combinations: Combination[] = combos.map(({ picks }) => {
+    const quantities = new Map<string, number>();
+    let originalTotal = 0;
+    for (const item of items) {
+      const v = item.variants.length > 1 ? picks.get(item)! : item.variants[0];
+      quantities.set(
+        v.variantId,
+        (quantities.get(v.variantId) ?? 0) + item.quantity,
+      );
+      originalTotal += v.price * item.quantity;
+    }
+    return {
+      optionValues: choiceItems.length
+        ? choiceItems.map((item) => ({
+            optionName: optionNames.get(item)!,
+            name: valueNames.get(picks.get(item)!.variantId)!,
+          }))
+        : [{ optionName: "Title", name: "Default Title" }],
+      components: Array.from(quantities, ([id, quantity]) => ({
+        id,
+        quantity,
+      })),
+      originalTotal,
+    };
+  });
+
+  const productOptions = choiceItems.length
+    ? choiceItems.map((item) => ({
+        name: optionNames.get(item)!,
+        values: item.variants.map((v) => ({
+          name: valueNames.get(v.variantId)!,
+        })),
+      }))
+    : [{ name: "Title", values: [{ name: "Default Title" }] }];
+
+  return { productOptions, combinations };
+}
+
+/** Clave para casar una variante creada con su combinación. */
+function comboKey(pairs: { option: string; value: string }[]) {
+  return pairs.map((p) => `${p.option}=${p.value}`).join("|");
+}
+
+const RELATIONSHIP_MUTATION = `#graphql
+  mutation SetBundleComponents($input: [ProductVariantRelationshipUpdateInput!]!) {
+    productVariantRelationshipBulkUpdate(input: $input) {
+      parentProductVariants { id }
+      userErrors { code field message }
+    }
+  }`;
+
+export async function saveBundle(
+  admin: Admin,
+  input: SaveBundleInput,
+  imageFile?: File | null,
+) {
   if (!input.title.trim()) throw new Error("El bundle necesita un título.");
-  if (input.components.length < 1)
+  if (input.items.length < 1)
     throw new Error("Agrega al menos un producto al bundle.");
   if (!(input.finalPrice >= 0))
     throw new Error("El precio final no es válido.");
 
-  const originalTotal = input.components.reduce(
-    (s, c) => s + c.price * c.quantity,
-    0,
-  );
+  const { productOptions, combinations } = buildCombinations(input.items);
+  const finalPrice = input.finalPrice.toFixed(2);
+  const minOriginal = Math.min(...combinations.map((c) => c.originalTotal));
+  const compareAt = (c: Combination) =>
+    c.originalTotal > input.finalPrice ? c.originalTotal.toFixed(2) : null;
+
   const config: BundleConfig = {
-    version: 1,
-    finalPrice: input.finalPrice.toFixed(2),
-    originalTotal: originalTotal.toFixed(2),
-    components: input.components.map((c) => ({
-      variantId: c.variantId,
-      quantity: c.quantity,
+    version: 2,
+    finalPrice,
+    originalTotal: minOriginal.toFixed(2),
+    items: input.items.map((i) => ({
+      productId: i.productId,
+      quantity: i.quantity,
+      optionName: i.variants.length > 1 ? i.optionName : null,
+      variantIds: i.variants.map((v) => v.variantId),
     })),
   };
 
   const metafields = [
     {
       namespace: METAFIELD_NAMESPACE,
-      key: "components",
-      type: "list.variant_reference",
-      value: JSON.stringify(input.components.map((c) => c.variantId)),
+      key: "products",
+      type: "list.product_reference",
+      value: JSON.stringify(input.items.map((i) => i.productId)),
     },
     {
       namespace: METAFIELD_NAMESPACE,
@@ -284,151 +442,216 @@ export async function saveBundle(admin: Admin, input: SaveBundleInput) {
     },
   ];
 
-  let productId = input.id;
-  const isUpdate = Boolean(productId);
+  const isNew = !input.id;
 
-  if (!productId) {
-    const media = input.useComponentImages
-      ? Array.from(
-          new Set(input.components.map((c) => c.image).filter(Boolean)),
-        ).map((url) => ({ originalSource: url, mediaContentType: "IMAGE" }))
-      : [];
-
-    const data = await gql(
+  // Si el bundle ya existe, quitar sus componentes antes de cambiar variantes.
+  if (!isNew) {
+    const current = await gql(
       admin,
       `#graphql
-      mutation CreateBundle($product: ProductCreateInput!, $media: [CreateMediaInput!]) {
-        productCreate(product: $product, media: $media) {
-          product { id variants(first: 1) { nodes { id } } }
-          userErrors { field message }
-        }
+      query BundleVariants($id: ID!) {
+        product(id: $id) { variants(first: 250) { nodes { id requiresComponents } } }
       }`,
-      {
-        product: {
-          title: input.title,
-          descriptionHtml: input.descriptionHtml,
-          status: input.status,
-          tags: [BUNDLE_TAG],
-          productType: "Bundle",
-          metafields,
-        },
-        media,
-      },
+      { id: input.id },
     );
-    assertNoUserErrors(data.productCreate.userErrors);
-    productId = data.productCreate.product.id as string;
-    await publishToOnlineStore(admin, productId);
-  } else {
-    const data = await gql(
-      admin,
-      `#graphql
-      mutation UpdateBundle($product: ProductUpdateInput!) {
-        productUpdate(product: $product) {
-          product { id }
-          userErrors { field message }
-        }
-      }`,
-      {
-        product: {
-          id: productId,
-          title: input.title,
-          descriptionHtml: input.descriptionHtml,
-          status: input.status,
-          metafields,
-        },
-      },
+    const withComponents = (current.product?.variants.nodes ?? []).filter(
+      (v: any) => v.requiresComponents,
     );
-    assertNoUserErrors(data.productUpdate.userErrors);
+    if (withComponents.length) {
+      const removed = await gql(admin, RELATIONSHIP_MUTATION, {
+        input: withComponents.map((v: any) => ({
+          parentProductVariantId: v.id,
+          removeAllProductVariantRelationships: true,
+        })),
+      });
+      assertNoUserErrors(
+        removed.productVariantRelationshipBulkUpdate.userErrors,
+      );
+    }
   }
 
-  // Precio del bundle = precio final; precio "antes" = suma de los productos.
-  const variantData = await gql(
+  const data = await gql(
     admin,
     `#graphql
-    query BundleVariant($id: ID!) {
-      product(id: $id) { variants(first: 1) { nodes { id } } }
+    mutation SetBundle($input: ProductSetInput!, $identifier: ProductSetIdentifiers) {
+      productSet(input: $input, identifier: $identifier, synchronous: true) {
+        product {
+          id
+          variants(first: 250) {
+            nodes { id selectedOptions { name value } }
+          }
+        }
+        userErrors { field message code }
+      }
     }`,
-    { id: productId },
+    {
+      identifier: input.id ? { id: input.id } : undefined,
+      input: {
+        title: input.title,
+        descriptionHtml: input.descriptionHtml,
+        status: input.status,
+        tags: [BUNDLE_TAG],
+        productType: "Bundle",
+        productOptions,
+        variants: combinations.map((c) => ({
+          optionValues: c.optionValues,
+          price: finalPrice,
+          compareAtPrice: compareAt(c),
+        })),
+        metafields,
+      },
+    },
   );
-  const variantId = variantData.product.variants.nodes[0].id;
+  assertNoUserErrors(data.productSet.userErrors);
+  const productId = data.productSet.product.id as string;
+  const createdVariants: any[] = data.productSet.product.variants.nodes;
 
-  const update = await gql(
+  const comboByKey = new Map(
+    combinations.map((c) => [
+      comboKey(c.optionValues.map((o) => ({ option: o.optionName, value: o.name }))),
+      c,
+    ]),
+  );
+  const comboFor = (v: any) => {
+    const combo = comboByKey.get(
+      comboKey(
+        v.selectedOptions.map((o: any) => ({ option: o.name, value: o.value })),
+      ),
+    );
+    if (!combo) throw new Error("No se pudo mapear una variante del bundle.");
+    return combo;
+  };
+
+  // Bundle nativo: cada variante del bundle queda compuesta por sus productos,
+  // con precio FIJO (si no, Shopify usa la suma de los productos).
+  const created = await gql(admin, RELATIONSHIP_MUTATION, {
+    input: createdVariants.map((v) => ({
+      parentProductVariantId: v.id,
+      productVariantRelationshipsToCreate: comboFor(v).components,
+      priceInput: { calculation: "FIXED", price: finalPrice },
+    })),
+  });
+  assertNoUserErrors(created.productVariantRelationshipBulkUpdate.userErrors);
+
+  // Reafirmar precio final y precio de comparación en cada variante.
+  const priceUpdate = await gql(
     admin,
     `#graphql
-    mutation UpdateBundleVariant($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+    mutation UpdateBundlePrices($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
       productVariantsBulkUpdate(productId: $productId, variants: $variants) {
         userErrors { field message }
       }
     }`,
     {
       productId,
-      variants: [
-        {
-          id: variantId,
-          price: input.finalPrice.toFixed(2),
-          compareAtPrice:
-            originalTotal > input.finalPrice ? originalTotal.toFixed(2) : null,
-        },
-      ],
+      variants: createdVariants.map((v) => ({
+        id: v.id,
+        price: finalPrice,
+        compareAtPrice: compareAt(comboFor(v)),
+      })),
     },
   );
-  assertNoUserErrors(update.productVariantsBulkUpdate.userErrors);
+  assertNoUserErrors(priceUpdate.productVariantsBulkUpdate.userErrors);
 
-  await setBundleComponents(admin, variantId, input.components, isUpdate);
+  // Imágenes: la subida por el usuario va primero.
+  const hasUpload = Boolean(imageFile && imageFile.size > 0);
+  const media: { originalSource: string; mediaContentType: "IMAGE" }[] = [];
+  if (hasUpload) {
+    media.push({
+      originalSource: await uploadImage(admin, imageFile!),
+      mediaContentType: "IMAGE",
+    });
+  }
+  if (isNew && input.useComponentImages) {
+    const urls = new Set<string>();
+    for (const item of input.items) if (item.image) urls.add(item.image);
+    for (const url of urls)
+      media.push({ originalSource: url, mediaContentType: "IMAGE" });
+  }
+  if (media.length) {
+    await addMedia(admin, productId, media, !isNew && hasUpload);
+  }
+
+  if (isNew) await publishToOnlineStore(admin, productId);
 
   return productId;
 }
 
-/**
- * Convierte la variante del bundle en un bundle nativo de Shopify
- * ("producto con componentes"). Shopify se encarga del resto: cobra el precio
- * del bundle, reparte ese precio entre los productos en el pedido y descuenta
- * el inventario de cada componente. Funciona en todos los planes.
- */
-async function setBundleComponents(
-  admin: Admin,
-  parentVariantId: string,
-  components: BundleComponentInput[],
-  isUpdate: boolean,
-) {
-  const mutation = `#graphql
-    mutation SetBundleComponents($input: [ProductVariantRelationshipUpdateInput!]!) {
-      productVariantRelationshipBulkUpdate(input: $input) {
-        parentProductVariants { id }
-        userErrors { code field message }
+/** Sube un archivo a Shopify (staged upload) y devuelve su URL de recurso. */
+async function uploadImage(admin: Admin, file: File) {
+  const data = await gql(
+    admin,
+    `#graphql
+    mutation StagedUpload($input: [StagedUploadInput!]!) {
+      stagedUploadsCreate(input: $input) {
+        stagedTargets { url resourceUrl parameters { name value } }
+        userErrors { field message }
       }
-    }`;
-
-  if (isUpdate) {
-    const removed = await gql(admin, mutation, {
+    }`,
+    {
       input: [
         {
-          parentProductVariantId: parentVariantId,
-          removeAllProductVariantRelationships: true,
+          filename: file.name || "bundle.jpg",
+          mimeType: file.type || "image/jpeg",
+          httpMethod: "POST",
+          resource: "IMAGE",
+          fileSize: String(file.size),
         },
       ],
-    });
-    assertNoUserErrors(removed.productVariantRelationshipBulkUpdate.userErrors);
-  }
+    },
+  );
+  assertNoUserErrors(data.stagedUploadsCreate.userErrors);
+  const target = data.stagedUploadsCreate.stagedTargets[0];
 
-  // Si un producto se repite (misma variante dos veces), sumar cantidades.
-  const merged = new Map<string, number>();
-  for (const c of components) {
-    merged.set(c.variantId, (merged.get(c.variantId) ?? 0) + c.quantity);
+  const form = new FormData();
+  for (const p of target.parameters) form.append(p.name, p.value);
+  form.append("file", file);
+  const res = await fetch(target.url, { method: "POST", body: form });
+  if (!res.ok) {
+    throw new Error(`No se pudo subir la imagen (HTTP ${res.status}).`);
   }
+  return target.resourceUrl as string;
+}
 
-  const created = await gql(admin, mutation, {
-    input: [
-      {
-        parentProductVariantId: parentVariantId,
-        productVariantRelationshipsToCreate: Array.from(
-          merged,
-          ([id, quantity]) => ({ id, quantity }),
-        ),
-      },
-    ],
-  });
-  assertNoUserErrors(created.productVariantRelationshipBulkUpdate.userErrors);
+async function addMedia(
+  admin: Admin,
+  productId: string,
+  media: { originalSource: string; mediaContentType: "IMAGE" }[],
+  moveUploadToFront: boolean,
+) {
+  const data = await gql(
+    admin,
+    `#graphql
+    mutation AddBundleMedia($product: ProductUpdateInput!, $media: [CreateMediaInput!]) {
+      productUpdate(product: $product, media: $media) {
+        product { media(last: 20) { nodes { id } } }
+        userErrors { field message }
+      }
+    }`,
+    { product: { id: productId }, media },
+  );
+  assertNoUserErrors(data.productUpdate.userErrors);
+
+  if (moveUploadToFront) {
+    const nodes = data.productUpdate.product.media.nodes;
+    const uploaded = nodes[nodes.length - media.length];
+    if (uploaded) {
+      try {
+        await gql(
+          admin,
+          `#graphql
+          mutation ReorderBundleMedia($id: ID!, $moves: [MoveInput!]!) {
+            productReorderMedia(id: $id, moves: $moves) {
+              userErrors { field message }
+            }
+          }`,
+          { id: productId, moves: [{ id: uploaded.id, newPosition: "0" }] },
+        );
+      } catch (error) {
+        console.warn("No se pudo mover la imagen al inicio", error);
+      }
+    }
+  }
 }
 
 async function publishToOnlineStore(admin: Admin, productId: string) {

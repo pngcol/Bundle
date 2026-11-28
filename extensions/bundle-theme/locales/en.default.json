@@ -3,6 +3,7 @@
     "heading": "This bundle includes",
     "total_value": "Value if bought separately",
     "bundle_price": "Bundle price",
-    "you_save": "You save"
+    "you_save": "You save",
+    "choose": "Choose your {{ option }} above"
   }
 }

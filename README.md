@@ -6,13 +6,13 @@ Agrupa varios productos en un solo producto “bundle”, muestra en la tienda c
 
 | Parte | Dónde | Función |
 |---|---|---|
-| Panel admin | `app/routes/app._index.tsx`, `app/routes/app.bundles.$id.tsx` | Lista, crea, edita y elimina bundles. Seleccionas los productos y variantes con el selector de Shopify, eliges la cantidad de cada uno y defines el precio final. Se muestran el valor por separado y el ahorro. |
+| Panel admin | `app/routes/app._index.tsx`, `app/routes/app.bundles.$id.tsx` | Lista, crea, edita y elimina bundles. Seleccionas productos y variantes con el selector de Shopify, eliges la cantidad de cada uno, defines el precio final y subes una imagen propia para el bundle. Si eliges varias variantes de un producto (p. ej. sabores), el cliente escoge en la tienda: la app crea una variante del bundle por combinación (máx. 3 productos a elegir y 250 combinaciones). |
 | Lógica | `app/bundles.server.ts` | Crea el producto bundle (con el precio final como precio y la suma de los productos como “precio de comparación”), lo convierte en un **bundle nativo de Shopify** (`productVariantRelationshipBulkUpdate`), guarda los metafields y lo publica en la Tienda online. |
 | Bloque de tema | `extensions/bundle-theme` | Bloque **“Productos del bundle”** para la página de producto: grilla con imagen, nombre, variante, cantidad y precio de cada producto, más un resumen con el valor por separado, el precio del bundle y el ahorro. |
 
 ### Datos guardados en el producto bundle
-- `bundles_app.components` (`list.variant_reference`): variantes incluidas (las usa el tema para mostrar imágenes).
-- `bundles_app.config` (`json`): cantidades de cada producto, precio final y valor por separado.
+- `bundles_app.products` (`list.product_reference`): productos incluidos (el tema los usa para mostrar imagen y nombre).
+- `bundles_app.config` (`json`): por producto, cantidad, variantes permitidas y nombre de la opción; además precio final y valor por separado.
 - El producto lleva la etiqueta `app-bundle`.
 
 ### Cómo se cobra
