@@ -9,7 +9,7 @@ Agrupa varios productos en un solo producto “bundle”, muestra en la tienda c
 | Panel admin | `app/routes/app._index.tsx`, `app/routes/app.bundles.$id.tsx` | Lista, crea, edita y elimina bundles. Seleccionas los productos y variantes con el selector de Shopify, eliges la cantidad de cada uno y defines el precio final. Se muestran el valor por separado y el ahorro. |
 | Lógica | `app/bundles.server.ts` | Crea el producto bundle (con el precio final como precio y la suma de los productos como “precio de comparación”), guarda los metafields, lo publica en la Tienda online y activa el Cart Transform. |
 | Función Cart Transform | `extensions/bundle-cart-transform` | Cuando el cliente agrega el bundle al carrito, lo **expande** en sus productos (así el inventario se descuenta de cada producto) y reparte el precio final entre ellos para que el total sea exactamente el precio del bundle. |
-| Bloque de tema | `extensions/bundle-theme` | Bloque **“Bundle: productos incluidos”** para la página de producto: grilla con imagen, nombre, variante, cantidad y precio de cada producto, más un resumen con el valor por separado, el precio del bundle y el ahorro. |
+| Bloque de tema | `extensions/bundle-theme` | Bloque **“Productos del bundle”** para la página de producto: grilla con imagen, nombre, variante, cantidad y precio de cada producto, más un resumen con el valor por separado, el precio del bundle y el ahorro. |
 
 ### Datos guardados en el producto bundle
 - `bundles_app.components` (`list.variant_reference`): variantes incluidas (las usa el tema para mostrar imágenes).
@@ -44,7 +44,7 @@ Al abrir la app por primera vez se crean las definiciones de metafields y se act
 ### Mostrar los productos en la tienda
 1. Tienda online → Temas → Personalizar.
 2. Abre una plantilla de producto. Lo ideal es crear una plantilla “bundle” y asignarla a tus bundles.
-3. Agregar bloque → Apps → **Bundle: productos incluidos**.
+3. Agregar bloque → Apps → **Productos del bundle**.
 
 ## Publicar en producción
 ```bash

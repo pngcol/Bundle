@@ -90,7 +90,7 @@ export default function BundlesIndex() {
           <s-list-item>Crea un bundle y elige los productos que incluye.</s-list-item>
           <s-list-item>Define el precio final. La app crea un producto “bundle” con ese precio.</s-list-item>
           <s-list-item>
-            En el editor de tema agrega el bloque <s-text type="strong">“Bundle: productos incluidos”</s-text> a la
+            En el editor de tema agrega el bloque <s-text type="strong">“Productos del bundle”</s-text> a la
             plantilla de producto para mostrar cada producto con su imagen.
           </s-list-item>
           <s-list-item>

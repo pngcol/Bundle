@@ -101,7 +101,7 @@ export function allocatePrices(
 export async function ensureSetup(admin: Admin) {
   const definitions = [
     {
-      name: "Bundle: productos incluidos",
+      name: "Productos del bundle",
       namespace: METAFIELD_NAMESPACE,
       key: "components",
       type: "list.variant_reference",
