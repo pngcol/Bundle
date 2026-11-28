@@ -55,7 +55,8 @@
             <div class="bundle-items__info">
               <span class="bundle-items__title">{{ item.title }}</span>
               {%- if is_choice -%}
-                <span class="bundle-items__variant bundle-items__choice">{{ 'bundle.choose' | t: option: item_config.optionName | downcase }}</span>
+                {%- assign option_label = item_config.optionName | downcase -%}
+                <span class="bundle-items__variant bundle-items__choice">{{ 'bundle.choose' | t: option: option_label }}</span>
               {%- elsif fixed_variant and fixed_variant.title != 'Default Title' -%}
                 <span class="bundle-items__variant">{{ fixed_variant.title }}</span>
               {%- endif -%}
