@@ -32,6 +32,11 @@ npm install
 ```bash
 shopify app dev
 ```
+Antes de compilar la función, genera su esquema GraphQL (no se guarda en el repo):
+```bash
+cd extensions/bundle-cart-transform && npm run schema && cd ../..
+```
+
 La primera vez, la CLI te pide iniciar sesión y vincular o crear la app en tu cuenta de Partners (llena `client_id` en `shopify.app.toml`). Pulsa `P` para abrir la app e instalarla en tu tienda de desarrollo.
 
 Al abrir la app por primera vez se crean las definiciones de metafields y se activa la función de precios. Si ves el aviso “Falta activar la función de precios”, espera a que la CLI termine de subir la extensión y recarga.

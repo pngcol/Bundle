@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "shopify": "npm exec -- shopify",
+    "schema": "npm exec -- shopify app function schema",
     "typegen": "npm exec -- shopify app function typegen",
     "build": "npm exec -- shopify app function build",
     "preview": "npm exec -- shopify app function run",
@@ -15,10 +16,15 @@
     "documents": "src/*.graphql",
     "generates": {
       "./generated/api.ts": {
-        "plugins": ["typescript", "typescript-operations"]
+        "plugins": [
+          "typescript",
+          "typescript-operations"
+        ]
       }
     },
-    "config": { "omitOperationSuffix": true }
+    "config": {
+      "omitOperationSuffix": true
+    }
   },
   "dependencies": {
     "@shopify/shopify_function": "^2.0.1"
