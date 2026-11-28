@@ -14,8 +14,6 @@ export type BundleComponentInput = {
 export type BundleConfigComponent = {
   variantId: string;
   quantity: number;
-  /** Precio unitario repartido que cobra el Cart Transform. */
-  unitPrice: string;
 };
 
 export type BundleConfig = {
@@ -49,58 +47,7 @@ function assertNoUserErrors(
 }
 
 /**
- * Reparte el precio final entre los componentes de forma proporcional a su
- * precio original, trabajando en centavos para que la suma sea exacta.
- */
-export function allocatePrices(
-  components: BundleComponentInput[],
-  finalPrice: number,
-): BundleConfigComponent[] {
-  const finalCents = Math.round(finalPrice * 100);
-  const originalCents = components.reduce(
-    (sum, c) => sum + Math.round(c.price * 100) * c.quantity,
-    0,
-  );
-
-  const unitCents = components.map((c) => {
-    if (originalCents === 0) {
-      // Sin precio original: repartir en partes iguales por unidad.
-      const totalUnits = components.reduce((s, x) => s + x.quantity, 0);
-      return Math.floor(finalCents / totalUnits);
-    }
-    const share = (Math.round(c.price * 100) / originalCents) * finalCents;
-    return Math.floor(share);
-  });
-
-  // Distribuir los centavos sobrantes por redondeo.
-  const allocated = unitCents.reduce(
-    (s, u, i) => s + u * components[i].quantity,
-    0,
-  );
-  let remainder = finalCents - allocated;
-
-  // Primero en componentes con cantidad 1 (permite ajuste exacto)...
-  const order = components
-    .map((c, i) => ({ i, q: c.quantity }))
-    .sort((a, b) => a.q - b.q);
-  for (const { i, q } of order) {
-    if (remainder <= 0) break;
-    const add = Math.floor(remainder / q);
-    if (add > 0) {
-      unitCents[i] += add;
-      remainder -= add * q;
-    }
-  }
-
-  return components.map((c, i) => ({
-    variantId: c.variantId,
-    quantity: c.quantity,
-    unitPrice: (unitCents[i] / 100).toFixed(2),
-  }));
-}
-
-/**
- * Crea las definiciones de metafields y activa el Cart Transform de la app.
+ * Crea las definiciones de metafields que usa el bloque del tema.
  * Es idempotente: se puede llamar en cada carga de la app.
  */
 export async function ensureSetup(admin: Admin) {
@@ -130,8 +77,6 @@ export async function ensureSetup(admin: Admin) {
       metafieldDefinitions(first: 10, ownerType: PRODUCT, namespace: "${METAFIELD_NAMESPACE}") {
         nodes { key }
       }
-      cartTransforms(first: 10) { nodes { id functionId } }
-      shopifyFunctions(first: 25) { nodes { id apiType title } }
     }`,
   );
 
@@ -155,51 +100,6 @@ export async function ensureSetup(admin: Admin) {
       console.warn("No se pudo crear la definición de metafield", error);
     }
   }
-
-  const fn = existing.shopifyFunctions.nodes.find(
-    (f: { apiType: string }) => f.apiType === "cart_transform",
-  );
-  let cartTransformActive = false;
-  let cartTransformError: string | null = null;
-  if (fn) {
-    cartTransformActive = existing.cartTransforms.nodes.some(
-      (t: { functionId: string }) => t.functionId === fn.id,
-    );
-    if (!cartTransformActive) {
-      let data: any;
-      try {
-        data = await gql(
-          admin,
-          `#graphql
-        mutation ActivateCartTransform($functionId: String!) {
-          cartTransformCreate(functionId: $functionId, blockOnFailure: false) {
-            cartTransform { id }
-            userErrors { field message }
-          }
-        }`,
-          { functionId: fn.id },
-        );
-      } catch (error) {
-        cartTransformError = (error as Error).message;
-        data = { cartTransformCreate: { userErrors: [] } };
-      }
-      const errors = data.cartTransformCreate.userErrors;
-      if (errors.length) {
-        console.warn("No se pudo activar el cart transform", errors);
-        cartTransformError = errors
-          .map((e: { field?: string[]; message: string }) => e.message)
-          .join("; ");
-      } else if (!cartTransformError) {
-        cartTransformActive = true;
-      }
-    }
-  }
-
-  return {
-    cartTransformActive,
-    cartTransformError,
-    functionDeployed: Boolean(fn),
-  };
 }
 
 export type BundleListItem = {
@@ -363,7 +263,10 @@ export async function saveBundle(admin: Admin, input: SaveBundleInput) {
     version: 1,
     finalPrice: input.finalPrice.toFixed(2),
     originalTotal: originalTotal.toFixed(2),
-    components: allocatePrices(input.components, input.finalPrice),
+    components: input.components.map((c) => ({
+      variantId: c.variantId,
+      quantity: c.quantity,
+    })),
   };
 
   const metafields = [
@@ -382,6 +285,7 @@ export async function saveBundle(admin: Admin, input: SaveBundleInput) {
   ];
 
   let productId = input.id;
+  const isUpdate = Boolean(productId);
 
   if (!productId) {
     const media = input.useComponentImages
@@ -464,15 +368,67 @@ export async function saveBundle(admin: Admin, input: SaveBundleInput) {
           price: input.finalPrice.toFixed(2),
           compareAtPrice:
             originalTotal > input.finalPrice ? originalTotal.toFixed(2) : null,
-          // El inventario real se descuenta de los productos componentes.
-          inventoryItem: { tracked: false },
         },
       ],
     },
   );
   assertNoUserErrors(update.productVariantsBulkUpdate.userErrors);
 
+  await setBundleComponents(admin, variantId, input.components, isUpdate);
+
   return productId;
+}
+
+/**
+ * Convierte la variante del bundle en un bundle nativo de Shopify
+ * ("producto con componentes"). Shopify se encarga del resto: cobra el precio
+ * del bundle, reparte ese precio entre los productos en el pedido y descuenta
+ * el inventario de cada componente. Funciona en todos los planes.
+ */
+async function setBundleComponents(
+  admin: Admin,
+  parentVariantId: string,
+  components: BundleComponentInput[],
+  isUpdate: boolean,
+) {
+  const mutation = `#graphql
+    mutation SetBundleComponents($input: [ProductVariantRelationshipUpdateInput!]!) {
+      productVariantRelationshipBulkUpdate(input: $input) {
+        parentProductVariants { id }
+        userErrors { code field message }
+      }
+    }`;
+
+  if (isUpdate) {
+    const removed = await gql(admin, mutation, {
+      input: [
+        {
+          parentProductVariantId: parentVariantId,
+          removeAllProductVariantRelationships: true,
+        },
+      ],
+    });
+    assertNoUserErrors(removed.productVariantRelationshipBulkUpdate.userErrors);
+  }
+
+  // Si un producto se repite (misma variante dos veces), sumar cantidades.
+  const merged = new Map<string, number>();
+  for (const c of components) {
+    merged.set(c.variantId, (merged.get(c.variantId) ?? 0) + c.quantity);
+  }
+
+  const created = await gql(admin, mutation, {
+    input: [
+      {
+        parentProductVariantId: parentVariantId,
+        productVariantRelationshipsToCreate: Array.from(
+          merged,
+          ([id, quantity]) => ({ id, quantity }),
+        ),
+      },
+    ],
+  });
+  assertNoUserErrors(created.productVariantRelationshipBulkUpdate.userErrors);
 }
 
 async function publishToOnlineStore(admin: Admin, productId: string) {
