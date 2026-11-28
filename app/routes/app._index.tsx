@@ -24,7 +24,7 @@ export default function BundlesIndex() {
         <s-banner tone="warning" heading="Falta activar la función de precios">
           <s-paragraph>
             {setup.functionDeployed
-              ? "No se pudo activar el Cart Transform. Recarga la página o revisa los permisos de la app."
+              ? `No se pudo activar el Cart Transform${setup.cartTransformError ? `: ${setup.cartTransformError}` : ". Recarga la página o revisa los permisos de la app."}`
               : "Ejecuta `shopify app dev` o `shopify app deploy` para subir la función que aplica el precio final del bundle en el carrito."}
           </s-paragraph>
         </s-banner>

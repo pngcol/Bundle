@@ -40,7 +40,9 @@ async function gql<T = any>(
   return json.data as T;
 }
 
-function assertNoUserErrors(errors: { field?: string[]; message: string }[] | undefined) {
+function assertNoUserErrors(
+  errors: { field?: string[]; message: string }[] | undefined,
+) {
   if (errors && errors.length) {
     throw new Error(errors.map((e) => e.message).join("; "));
   }
@@ -71,7 +73,10 @@ export function allocatePrices(
   });
 
   // Distribuir los centavos sobrantes por redondeo.
-  const allocated = unitCents.reduce((s, u, i) => s + u * components[i].quantity, 0);
+  const allocated = unitCents.reduce(
+    (s, u, i) => s + u * components[i].quantity,
+    0,
+  );
   let remainder = finalCents - allocated;
 
   // Primero en componentes con cantidad 1 (permite ajuste exacto)...
@@ -155,32 +160,46 @@ export async function ensureSetup(admin: Admin) {
     (f: { apiType: string }) => f.apiType === "cart_transform",
   );
   let cartTransformActive = false;
+  let cartTransformError: string | null = null;
   if (fn) {
     cartTransformActive = existing.cartTransforms.nodes.some(
       (t: { functionId: string }) => t.functionId === fn.id,
     );
     if (!cartTransformActive) {
-      const data = await gql(
-        admin,
-        `#graphql
+      let data: any;
+      try {
+        data = await gql(
+          admin,
+          `#graphql
         mutation ActivateCartTransform($functionId: String!) {
           cartTransformCreate(functionId: $functionId, blockOnFailure: false) {
             cartTransform { id }
             userErrors { field message }
           }
         }`,
-        { functionId: fn.id },
-      );
+          { functionId: fn.id },
+        );
+      } catch (error) {
+        cartTransformError = (error as Error).message;
+        data = { cartTransformCreate: { userErrors: [] } };
+      }
       const errors = data.cartTransformCreate.userErrors;
       if (errors.length) {
         console.warn("No se pudo activar el cart transform", errors);
-      } else {
+        cartTransformError = errors
+          .map((e: { field?: string[]; message: string }) => e.message)
+          .join("; ");
+      } else if (!cartTransformError) {
         cartTransformActive = true;
       }
     }
   }
 
-  return { cartTransformActive, functionDeployed: Boolean(fn) };
+  return {
+    cartTransformActive,
+    cartTransformError,
+    functionDeployed: Boolean(fn),
+  };
 }
 
 export type BundleListItem = {
@@ -242,7 +261,10 @@ export type BundleView = {
   components: BundleComponentView[];
 };
 
-export async function getBundle(admin: Admin, id: string): Promise<BundleView | null> {
+export async function getBundle(
+  admin: Admin,
+  id: string,
+): Promise<BundleView | null> {
   const data = await gql(
     admin,
     `#graphql
@@ -295,7 +317,10 @@ export async function getBundle(admin: Admin, id: string): Promise<BundleView | 
           productId: v.product.id,
           productTitle: v.product.title,
           variantTitle: v.title,
-          image: v.image?.url ?? v.product.featuredMedia?.preview?.image?.url ?? null,
+          image:
+            v.image?.url ??
+            v.product.featuredMedia?.preview?.image?.url ??
+            null,
           price: Number(v.price),
           quantity: c.quantity,
         };
@@ -325,10 +350,15 @@ export type SaveBundleInput = {
 
 export async function saveBundle(admin: Admin, input: SaveBundleInput) {
   if (!input.title.trim()) throw new Error("El bundle necesita un título.");
-  if (input.components.length < 1) throw new Error("Agrega al menos un producto al bundle.");
-  if (!(input.finalPrice >= 0)) throw new Error("El precio final no es válido.");
+  if (input.components.length < 1)
+    throw new Error("Agrega al menos un producto al bundle.");
+  if (!(input.finalPrice >= 0))
+    throw new Error("El precio final no es válido.");
 
-  const originalTotal = input.components.reduce((s, c) => s + c.price * c.quantity, 0);
+  const originalTotal = input.components.reduce(
+    (s, c) => s + c.price * c.quantity,
+    0,
+  );
   const config: BundleConfig = {
     version: 1,
     finalPrice: input.finalPrice.toFixed(2),
@@ -355,9 +385,9 @@ export async function saveBundle(admin: Admin, input: SaveBundleInput) {
 
   if (!productId) {
     const media = input.useComponentImages
-      ? Array.from(new Set(input.components.map((c) => c.image).filter(Boolean))).map(
-          (url) => ({ originalSource: url, mediaContentType: "IMAGE" }),
-        )
+      ? Array.from(
+          new Set(input.components.map((c) => c.image).filter(Boolean)),
+        ).map((url) => ({ originalSource: url, mediaContentType: "IMAGE" }))
       : [];
 
     const data = await gql(
@@ -432,7 +462,8 @@ export async function saveBundle(admin: Admin, input: SaveBundleInput) {
         {
           id: variantId,
           price: input.finalPrice.toFixed(2),
-          compareAtPrice: originalTotal > input.finalPrice ? originalTotal.toFixed(2) : null,
+          compareAtPrice:
+            originalTotal > input.finalPrice ? originalTotal.toFixed(2) : null,
           // El inventario real se descuenta de los productos componentes.
           inventoryItem: { tracked: false },
         },
@@ -452,7 +483,8 @@ async function publishToOnlineStore(admin: Admin, productId: string) {
       query Publications { publications(first: 20) { nodes { id name } } }`,
     );
     const onlineStore = data.publications.nodes.find(
-      (p: { name: string }) => p.name === "Online Store" || p.name === "Tienda online",
+      (p: { name: string }) =>
+        p.name === "Online Store" || p.name === "Tienda online",
     );
     if (!onlineStore) return;
     await gql(
