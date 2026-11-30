@@ -4,10 +4,7 @@ import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 export const BUNDLE_TAG = "app-bundle";
 export const METAFIELD_NAMESPACE = "bundles_app";
 
-/** Máximo de productos con opción a elegir (Shopify permite 3 opciones). */
-export const MAX_CHOICE_ITEMS = 3;
-/** Máximo de combinaciones (variantes del bundle) que maneja la app. */
-export const MAX_COMBINATIONS = 250;
+import { MAX_CHOICE_ITEMS, MAX_COMBINATIONS } from "./bundles.shared";
 
 type Admin = AdminApiContext;
 

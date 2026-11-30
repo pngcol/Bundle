@@ -12,10 +12,10 @@ import {
   deleteBundle,
   getBundle,
   saveBundle,
-  MAX_CHOICE_ITEMS,
   type BundleItem,
   type SaveBundleInput,
 } from "../bundles.server";
+import { MAX_CHOICE_ITEMS } from "../bundles.shared";
 
 const toGid = (id: string) => `gid://shopify/Product/${id}`;
 
