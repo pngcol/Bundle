@@ -15,6 +15,7 @@ database.sqlite
 
 .env
 .env.*
+!prisma/.env
 
 package-lock.json
 yarn.lock
