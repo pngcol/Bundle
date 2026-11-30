@@ -52,17 +52,23 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
 
     const payload = JSON.parse(String(form.get("payload"))) as SaveBundleInput;
     const image = form.get("image");
-    const id = await saveBundle(
+    const { productId, warning } = await saveBundle(
       admin,
       { ...payload, id: params.id === "new" ? undefined : toGid(params.id!) },
       image instanceof File ? image : null,
     );
     if (params.id === "new") {
-      return redirect(`/app/bundles/${id.split("/").pop()}?created=1`);
+      const query = new URLSearchParams({ created: "1" });
+      if (warning) query.set("warning", warning);
+      return redirect(`/app/bundles/${productId.split("/").pop()}?${query}`);
     }
-    return { ok: true as const, error: null };
+    return { ok: true as const, error: null, warning };
   } catch (error) {
-    return { ok: false as const, error: (error as Error).message };
+    return {
+      ok: false as const,
+      error: (error as Error).message,
+      warning: null,
+    };
   }
 };
 
@@ -127,7 +133,10 @@ export default function BundleEditor() {
     fetcher.state !== "idle" && fetcher.formData?.get("intent") === "delete";
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("created")) {
+    const query = new URLSearchParams(window.location.search);
+    if (query.get("warning")) {
+      shopify.toast.show(query.get("warning")!, { isError: true });
+    } else if (query.get("created")) {
       shopify.toast.show("Bundle creado");
     }
   }, [shopify]);
@@ -135,7 +144,9 @@ export default function BundleEditor() {
   useEffect(() => {
     if (fetcher.state !== "idle" || !fetcher.data) return;
     if (fetcher.data.ok) {
-      shopify.toast.show("Bundle guardado");
+      shopify.toast.show(fetcher.data.warning ?? "Bundle guardado", {
+        isError: Boolean(fetcher.data.warning),
+      });
       // eslint-disable-next-line react-hooks/set-state-in-effect -- limpiar el archivo ya subido
       setImageFile(null);
     } else if (fetcher.data.error) {
@@ -161,7 +172,8 @@ export default function BundleEditor() {
     1,
   );
   const priceNumber = Number(finalPrice);
-  const savings = originalTotal - (Number.isFinite(priceNumber) ? priceNumber : 0);
+  const savings =
+    originalTotal - (Number.isFinite(priceNumber) ? priceNumber : 0);
   const savingsPct =
     originalTotal > 0 ? Math.round((savings / originalTotal) * 100) : 0;
 
@@ -362,7 +374,9 @@ export default function BundleEditor() {
                           accessibilityLabel={`Quitar ${item.productTitle}`}
                           onClick={() =>
                             setItems((list) =>
-                              list.filter((i) => i.productId !== item.productId),
+                              list.filter(
+                                (i) => i.productId !== item.productId,
+                              ),
                             )
                           }
                         />
@@ -445,7 +459,9 @@ export default function BundleEditor() {
               </s-stack>
               {finalPrice !== "" && originalTotal > 0 && (
                 <s-stack direction="inline" justifyContent="space-between">
-                  <s-text>{savings >= 0 ? "Ahorro del cliente" : "Recargo"}</s-text>
+                  <s-text>
+                    {savings >= 0 ? "Ahorro del cliente" : "Recargo"}
+                  </s-text>
                   <s-badge tone={savings >= 0 ? "success" : "warning"}>
                     {money(Math.abs(savings))} ({Math.abs(savingsPct)}%)
                   </s-badge>

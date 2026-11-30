@@ -520,7 +520,9 @@ export async function saveBundle(
 
   const comboByKey = new Map(
     combinations.map((c) => [
-      comboKey(c.optionValues.map((o) => ({ option: o.optionName, value: o.name }))),
+      comboKey(
+        c.optionValues.map((o) => ({ option: o.optionName, value: o.name })),
+      ),
       c,
     ]),
   );
@@ -568,25 +570,32 @@ export async function saveBundle(
   // Imágenes: la subida por el usuario va primero.
   const hasUpload = Boolean(imageFile && imageFile.size > 0);
   const media: { originalSource: string; mediaContentType: "IMAGE" }[] = [];
-  if (hasUpload) {
-    media.push({
-      originalSource: await uploadImage(admin, imageFile!),
-      mediaContentType: "IMAGE",
-    });
-  }
   if (isNew && input.useComponentImages) {
     const urls = new Set<string>();
     for (const item of input.items) if (item.image) urls.add(item.image);
     for (const url of urls)
       media.push({ originalSource: url, mediaContentType: "IMAGE" });
   }
-  if (media.length) {
-    await addMedia(admin, productId, media, !isNew && hasUpload);
+  let warning: string | null = null;
+  try {
+    if (hasUpload) {
+      media.unshift({
+        originalSource: await uploadImage(admin, imageFile!),
+        mediaContentType: "IMAGE",
+      });
+    }
+    if (media.length) {
+      await addMedia(admin, productId, media, !isNew && hasUpload);
+    }
+  } catch (error) {
+    // El bundle ya está guardado: un fallo con las imágenes no lo invalida.
+    console.warn("No se pudieron agregar las imágenes", error);
+    warning = `El bundle se guardó, pero no se pudieron agregar las imágenes: ${(error as Error).message}`;
   }
 
   if (isNew) await publishToOnlineStore(admin, productId);
 
-  return productId;
+  return { productId, warning };
 }
 
 /** Sube un archivo a Shopify (staged upload) y devuelve su URL de recurso. */
@@ -636,7 +645,7 @@ async function addMedia(
     `#graphql
     mutation AddBundleMedia($product: ProductUpdateInput!, $media: [CreateMediaInput!]) {
       productUpdate(product: $product, media: $media) {
-        product { media(last: 20) { nodes { id } } }
+        product { media(first: 250) { nodes { id } } }
         userErrors { field message }
       }
     }`,
