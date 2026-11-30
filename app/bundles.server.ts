@@ -593,7 +593,10 @@ export async function saveBundle(
     warning = `El bundle se guardó, pero no se pudieron agregar las imágenes: ${(error as Error).message}`;
   }
 
-  if (isNew) await publishToOnlineStore(admin, productId);
+  // Publicar en cada guardado (es idempotente) para que se pueda comprar.
+  const publishWarning = await publishToOnlineStore(admin, productId);
+  if (publishWarning)
+    warning = warning ? `${warning} ${publishWarning}` : publishWarning;
 
   return { productId, warning };
 }
@@ -675,19 +678,30 @@ async function addMedia(
   }
 }
 
-async function publishToOnlineStore(admin: Admin, productId: string) {
+/**
+ * Publica el bundle en el canal Tienda online. Devuelve un aviso si no se pudo.
+ * (Sin publicar, la tienda responde "Cannot find variant" al agregar al carrito.)
+ */
+async function publishToOnlineStore(
+  admin: Admin,
+  productId: string,
+): Promise<string | null> {
   try {
     const data = await gql(
       admin,
       `#graphql
-      query Publications { publications(first: 20) { nodes { id name } } }`,
+      query Publications {
+        publications(first: 50) { nodes { id catalog { title } } }
+      }`,
     );
     const onlineStore = data.publications.nodes.find(
-      (p: { name: string }) =>
-        p.name === "Online Store" || p.name === "Tienda online",
+      (p: { catalog?: { title?: string } | null }) =>
+        /online store|tienda online/i.test(p.catalog?.title ?? ""),
     );
-    if (!onlineStore) return;
-    await gql(
+    if (!onlineStore) {
+      return "No se encontró el canal Tienda online. Publícalo manualmente desde el producto (Publicación → Tienda online).";
+    }
+    const result = await gql(
       admin,
       `#graphql
       mutation Publish($id: ID!, $input: [PublicationInput!]!) {
@@ -695,8 +709,14 @@ async function publishToOnlineStore(admin: Admin, productId: string) {
       }`,
       { id: productId, input: [{ publicationId: onlineStore.id }] },
     );
+    const errors = result.publishablePublish.userErrors;
+    if (errors.length) {
+      return `No se pudo publicar en la Tienda online: ${errors.map((e: { message: string }) => e.message).join("; ")}`;
+    }
+    return null;
   } catch (error) {
     console.warn("No se pudo publicar el bundle en la tienda online", error);
+    return `No se pudo publicar en la Tienda online: ${(error as Error).message}`;
   }
 }
 
