@@ -3,14 +3,21 @@
   assign bundle_items = bundle_product.metafields.bundles_app.products.value
   assign config = bundle_product.metafields.bundles_app.config.value
   assign bundle_variant = bundle_product.selected_or_first_available_variant
+  assign choice_index = 0
 -%}
 
 {%- if bundle_items != blank -%}
-  <div class="bundle-items" style="--bundle-accent: {{ block.settings.accent_color }}; --bundle-columns: {{ block.settings.columns }};">
+  <div
+    class="bundle-items"
+    data-bundle-items
+    style="--bundle-accent: {{ block.settings.accent_color }};"
+  >
+    <script type="application/json" data-bundle-variants>
+      {{ bundle_product.variants | json }}
+    </script>
+
     {%- if block.settings.heading != blank -%}
       <h3 class="bundle-items__heading">{{ block.settings.heading }}</h3>
-    {%- else -%}
-      <h3 class="bundle-items__heading">{{ 'bundle.heading' | t }}</h3>
     {%- endif -%}
 
     <ul class="bundle-items__list" role="list">
@@ -35,43 +42,78 @@
             endfor
           endunless
 
+          comment
+            Etiqueta: el nombre de la opción del propio producto (p. ej. "Sabor").
+          endcomment
+          assign option_label = item_config.optionName | default: block.settings.default_option_label
+          if item.options.size == 1 and item.has_only_default_variant == false
+            assign option_label = item.options.first
+          endif
+
           assign image = item.featured_image
           if fixed_variant and fixed_variant.image
             assign image = fixed_variant.image
           endif
         -%}
         <li class="bundle-items__item">
-          <a class="bundle-items__link" href="{{ item.url }}">
-            <div class="bundle-items__media">
-              {%- if image -%}
-                {{ image | image_url: width: 400 | image_tag: loading: 'lazy', alt: item.title, sizes: '(min-width: 750px) 200px, 45vw' }}
-              {%- else -%}
-                {{ 'product-1' | placeholder_svg_tag: 'bundle-items__placeholder' }}
-              {%- endif -%}
-              {%- if qty > 1 -%}
-                <span class="bundle-items__qty">x{{ qty }}</span>
-              {%- endif -%}
-            </div>
-            <div class="bundle-items__info">
-              <span class="bundle-items__title">{{ item.title }}</span>
-              {%- if is_choice -%}
-                {%- assign option_label = item_config.optionName | downcase -%}
-                <span class="bundle-items__variant bundle-items__choice">{{ 'bundle.choose' | t: option: option_label }}</span>
-              {%- elsif fixed_variant and fixed_variant.title != 'Default Title' -%}
-                <span class="bundle-items__variant">{{ fixed_variant.title }}</span>
-              {%- endif -%}
-              {%- if block.settings.show_item_prices -%}
-                {%- if fixed_variant -%}
-                  <span class="bundle-items__price">{{ fixed_variant.price | money }}</span>
-                {%- else -%}
-                  <span class="bundle-items__price">{{ item.price | money }}</span>
-                {%- endif -%}
-              {%- endif -%}
-            </div>
+          <a class="bundle-items__media" href="{{ item.url }}" target="_blank" rel="noopener">
+            {%- if image -%}
+              {{ image | image_url: width: 160 | image_tag: loading: 'lazy', alt: item.title, width: 80, height: 80 }}
+            {%- else -%}
+              {{ 'product-1' | placeholder_svg_tag: 'bundle-items__placeholder' }}
+            {%- endif -%}
           </a>
+          <div class="bundle-items__info">
+            <a class="bundle-items__title" href="{{ item.url }}" target="_blank" rel="noopener">
+              {{ item.title }}
+              {%- if qty > 1 %} <span class="bundle-items__qty">× {{ qty }}</span>{% endif %}
+              <svg class="bundle-items__external" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M11 3a1 1 0 1 0 0 2h2.59l-6.3 6.3a1 1 0 1 0 1.42 1.4L15 6.42V9a1 1 0 1 0 2 0V4a1 1 0 0 0-1-1h-5Z"/><path fill="currentColor" d="M5 5a2 2 0 0 0-2 2v8c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2v-3a1 1 0 1 0-2 0v3H5V7h3a1 1 0 0 0 0-2H5Z"/></svg>
+            </a>
+
+            {%- if is_choice -%}
+              {%- assign bundle_option = bundle_product.options_with_values[choice_index] -%}
+              {%- assign select_id = 'bundle-' | append: block.id | append: '-' | append: choice_index -%}
+              <label class="bundle-items__label" for="{{ select_id }}">
+                {{ option_label }}<span class="bundle-items__required">*</span>
+              </label>
+              <div class="bundle-items__select-wrap">
+                <select
+                  id="{{ select_id }}"
+                  class="bundle-items__select"
+                  data-option-position="{{ choice_index }}"
+                >
+                  {%- for value in bundle_option.values -%}
+                    <option
+                      value="{{ value.name | escape }}"
+                      {% if bundle_variant.options[choice_index] == value.name %}selected{% endif %}
+                    >
+                      {{ value.name }}
+                      {%- unless value.available %} — {{ block.settings.sold_out_text }}{% endunless -%}
+                    </option>
+                  {%- endfor -%}
+                </select>
+              </div>
+              {%- assign choice_index = choice_index | plus: 1 -%}
+            {%- elsif fixed_variant and fixed_variant.title != 'Default Title' -%}
+              <div class="bundle-items__fixed">
+                <span class="bundle-items__label">{{ option_label }}:</span>
+                <span>{{ fixed_variant.title }}</span>
+              </div>
+            {%- endif -%}
+
+            {%- if block.settings.show_item_prices -%}
+              <span class="bundle-items__price">
+                {%- if fixed_variant -%}{{ fixed_variant.price | money }}{%- else -%}{{ item.price | money }}{%- endif -%}
+              </span>
+            {%- endif -%}
+          </div>
         </li>
       {%- endfor -%}
     </ul>
+
+    <p class="bundle-items__unavailable" data-bundle-unavailable {% if bundle_variant.available %}hidden{% endif %}>
+      {{ block.settings.unavailable_text }}
+    </p>
 
     {%- if block.settings.show_summary -%}
       {%- liquid
@@ -81,18 +123,18 @@
       <div class="bundle-items__summary">
         {%- if total_value > bundle_price -%}
           <div class="bundle-items__row">
-            <span>{{ 'bundle.total_value' | t }}</span>
+            <span>{{ block.settings.total_value_text }}</span>
             <s class="bundle-items__compare">{{ total_value | money }}</s>
           </div>
         {%- endif -%}
         <div class="bundle-items__row bundle-items__row--final">
-          <span>{{ 'bundle.bundle_price' | t }}</span>
+          <span>{{ block.settings.bundle_price_text }}</span>
           <strong>{{ bundle_price | money }}</strong>
         </div>
         {%- if total_value > bundle_price -%}
           {%- assign savings = total_value | minus: bundle_price -%}
           <div class="bundle-items__savings">
-            {{ 'bundle.you_save' | t }} {{ savings | money }}
+            {{ block.settings.you_save_text }} {{ savings | money }}
             ({{ savings | times: 100.0 | divided_by: total_value | round }}%)
           </div>
         {%- endif -%}
@@ -100,9 +142,10 @@
     {%- endif -%}
   </div>
   {{ 'bundle-items.css' | asset_url | stylesheet_tag }}
+  <script src="{{ 'bundle-items.js' | asset_url }}" defer></script>
 {%- elsif request.design_mode -%}
   <p style="padding:1rem;border:1px dashed #999;border-radius:8px;">
-    Bundle: este producto no tiene componentes. Crea el bundle desde la app o selecciona un producto bundle en la configuración del bloque.
+    Bundle: este producto no tiene componentes. Elige un producto bundle en la vista previa del editor o en la configuración del bloque.
   </p>
 {%- endif -%}
 
@@ -114,10 +157,16 @@
   "settings": [
     { "type": "product", "id": "product", "label": "Producto bundle", "autofill": true },
     { "type": "text", "id": "heading", "label": "Título", "default": "Este bundle incluye" },
-    { "type": "range", "id": "columns", "label": "Columnas (escritorio)", "min": 2, "max": 5, "step": 1, "default": 3 },
-    { "type": "checkbox", "id": "show_item_prices", "label": "Mostrar precio de cada producto", "default": true },
+    { "type": "checkbox", "id": "show_item_prices", "label": "Mostrar precio de cada producto", "default": false },
     { "type": "checkbox", "id": "show_summary", "label": "Mostrar resumen de precio y ahorro", "default": true },
-    { "type": "color", "id": "accent_color", "label": "Color de acento", "default": "#0a7d33" }
+    { "type": "color", "id": "accent_color", "label": "Color de acento", "default": "#0a7d33" },
+    { "type": "header", "content": "Textos" },
+    { "type": "text", "id": "default_option_label", "label": "Nombre de opción por defecto", "default": "Sabor" },
+    { "type": "text", "id": "total_value_text", "label": "Valor por separado", "default": "Valor por separado" },
+    { "type": "text", "id": "bundle_price_text", "label": "Precio del bundle", "default": "Precio del combo" },
+    { "type": "text", "id": "you_save_text", "label": "Ahorro", "default": "Ahorras" },
+    { "type": "text", "id": "sold_out_text", "label": "Agotado", "default": "agotado" },
+    { "type": "text", "id": "unavailable_text", "label": "Combinación agotada", "default": "Esta combinación está agotada. Elige otra opción." }
   ]
 }
 {% endschema %}
