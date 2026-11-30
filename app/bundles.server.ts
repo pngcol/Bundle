@@ -242,6 +242,21 @@ export async function getBundle(
     const variants = s.variantIds.map((vid) => byId.get(vid)).filter(Boolean);
     if (!variants.length) continue;
     const p = variants[0].product;
+    // Bundles antiguos guardaban cada sabor como un producto aparte:
+    // se agrupan en un solo producto con opción a elegir.
+    const same = items.find((i) => i.productId === p.id);
+    if (same) {
+      for (const v of variants) {
+        if (same.variants.some((x) => x.variantId === v.id)) continue;
+        same.variants.push({
+          variantId: v.id,
+          title: v.title,
+          price: Number(v.price),
+          image: v.image?.url ?? same.image,
+        });
+      }
+      continue;
+    }
     const productImage = p.featuredMedia?.preview?.image?.url ?? null;
     items.push({
       productId: p.id,
