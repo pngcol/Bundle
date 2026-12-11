@@ -53,6 +53,12 @@ export type BundleConfig = {
   }[];
 };
 
+function chunk<T>(list: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
 async function gql<T = any>(
   admin: Admin,
   query: string,
@@ -550,9 +556,9 @@ export async function saveBundle(
     const withComponents = (current.product?.variants.nodes ?? []).filter(
       (v: any) => v.requiresComponents,
     );
-    if (withComponents.length) {
+    for (const batch of chunk(withComponents, 25)) {
       const removed = await gql(admin, RELATIONSHIP_MUTATION, {
-        input: withComponents.map((v: any) => ({
+        input: batch.map((v: any) => ({
           parentProductVariantId: v.id,
           removeAllProductVariantRelationships: true,
         })),
@@ -619,34 +625,84 @@ export async function saveBundle(
 
   // Bundle nativo: cada variante del bundle queda compuesta por sus productos,
   // con precio FIJO (si no, Shopify usa la suma de los productos).
-  const created = await gql(admin, RELATIONSHIP_MUTATION, {
-    input: createdVariants.map((v) => ({
-      parentProductVariantId: v.id,
-      productVariantRelationshipsToCreate: comboFor(v).components,
-      priceInput: { calculation: "FIXED", price: finalPrice },
-    })),
-  });
-  assertNoUserErrors(created.productVariantRelationshipBulkUpdate.userErrors);
-
-  // Reafirmar precio final y precio de comparación en cada variante.
-  const priceUpdate = await gql(
-    admin,
-    `#graphql
-    mutation UpdateBundlePrices($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
-      productVariantsBulkUpdate(productId: $productId, variants: $variants) {
-        userErrors { field message }
-      }
-    }`,
-    {
-      productId,
-      variants: createdVariants.map((v) => ({
-        id: v.id,
-        price: finalPrice,
-        compareAtPrice: compareAt(comboFor(v)),
+  // Por lotes: con muchas variantes (p. ej. 70 mezclas) un solo llamado
+  // puede dejar variantes sin componentes o sin precio.
+  for (const batch of chunk(createdVariants, 25)) {
+    const created = await gql(admin, RELATIONSHIP_MUTATION, {
+      input: batch.map((v) => ({
+        parentProductVariantId: v.id,
+        productVariantRelationshipsToCreate: comboFor(v).components,
+        priceInput: { calculation: "FIXED", price: finalPrice },
       })),
-    },
-  );
-  assertNoUserErrors(priceUpdate.productVariantsBulkUpdate.userErrors);
+    });
+    assertNoUserErrors(created.productVariantRelationshipBulkUpdate.userErrors);
+  }
+
+  // Reafirmar precio final y precio de comparación, y comprobar que quedó
+  // bien en TODAS las variantes (si no, reintentar).
+  let pending = createdVariants;
+  for (let attempt = 0; attempt < 4 && pending.length; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+    for (const batch of chunk(pending, 100)) {
+      const priceUpdate = await gql(
+        admin,
+        `#graphql
+        mutation UpdateBundlePrices($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+          productVariantsBulkUpdate(productId: $productId, variants: $variants) {
+            userErrors { field message }
+          }
+        }`,
+        {
+          productId,
+          variants: batch.map((v) => ({
+            id: v.id,
+            price: finalPrice,
+            compareAtPrice: compareAt(comboFor(v)),
+          })),
+        },
+      );
+      assertNoUserErrors(priceUpdate.productVariantsBulkUpdate.userErrors);
+    }
+    const check = await gql(
+      admin,
+      `#graphql
+      query CheckBundlePrices($id: ID!) {
+        product(id: $id) {
+          variants(first: 250) { nodes { id price requiresComponents } }
+        }
+      }`,
+      { id: productId },
+    );
+    const wrong = new Set(
+      check.product.variants.nodes
+        .filter(
+          (v: any) =>
+            Number(v.price) !== Number(finalPrice) || !v.requiresComponents,
+        )
+        .map((v: any) => v.id),
+    );
+    // Variantes sin componentes: volver a crearlos.
+    const noComponents = check.product.variants.nodes
+      .filter((v: any) => !v.requiresComponents)
+      .map((v: any) => createdVariants.find((c) => c.id === v.id))
+      .filter(Boolean);
+    for (const batch of chunk(noComponents, 25)) {
+      const fixed = await gql(admin, RELATIONSHIP_MUTATION, {
+        input: batch.map((v: any) => ({
+          parentProductVariantId: v.id,
+          productVariantRelationshipsToCreate: comboFor(v).components,
+          priceInput: { calculation: "FIXED", price: finalPrice },
+        })),
+      });
+      assertNoUserErrors(fixed.productVariantRelationshipBulkUpdate.userErrors);
+    }
+    pending = createdVariants.filter((v) => wrong.has(v.id));
+  }
+  if (pending.length) {
+    throw new Error(
+      `${pending.length} variantes del bundle no quedaron con el precio final. Vuelve a guardar el bundle.`,
+    );
+  }
 
   // Imágenes: la subida por el usuario va primero.
   const hasUpload = Boolean(imageFile && imageFile.size > 0);
