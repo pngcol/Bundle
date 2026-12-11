@@ -21,9 +21,17 @@
     {%- endif -%}
 
     <ul class="bundle-items__list" role="list">
-      {%- for item in bundle_items -%}
+      {%- for item_config in config.items -%}
         {%- liquid
-          assign item_config = config.items[forloop.index0]
+          comment
+            Un mismo producto puede aparecer varias veces: productIndex apunta
+            a su posición en la lista de productos (bundles antiguos: el orden).
+          endcomment
+          assign product_index = item_config.productIndex | default: forloop.index0
+          assign item = bundle_items[product_index]
+          if item == blank
+            continue
+          endif
           assign qty = item_config.quantity | default: 1
           assign is_choice = false
           if item_config.variantIds.size > 1

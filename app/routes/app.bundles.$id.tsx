@@ -183,43 +183,66 @@ export default function BundleEditor() {
       multiple: true,
       action: "select",
       filter: { variants: true, draft: false, archived: false },
-      selectionIds: items.map((i) => ({
-        id: i.productId,
-        variants: i.variants.map((v) => ({ id: v.variantId })),
-      })),
+      // Un producto repetido aparece una sola vez en el selector.
+      selectionIds: Array.from(
+        items
+          .reduce((m, i) => {
+            const ids = m.get(i.productId) ?? new Set<string>();
+            for (const v of i.variants) ids.add(v.variantId);
+            return m.set(i.productId, ids);
+          }, new Map<string, Set<string>>())
+          .entries(),
+        ([id, ids]) => ({
+          id,
+          variants: Array.from(ids, (vid) => ({ id: vid })),
+        }),
+      ),
     })) as unknown as PickerProduct[] | undefined;
     if (!selected) return;
 
-    setItems(
-      selected.map((product) => {
-        const existing = items.find((i) => i.productId === product.id);
-        const productImage = imgUrl(product.images?.[0]);
-        const options = (product.options ?? []).filter(
-          (o) => o.name !== "Title",
-        );
-        return {
-          productId: product.id,
-          productTitle: product.title,
-          image: productImage,
-          quantity: existing?.quantity ?? 1,
-          optionName:
-            existing?.optionName ??
-            (options.length === 1 ? options[0].name : product.title),
-          variants: product.variants.map((v) => ({
-            variantId: v.id,
-            title: v.title,
-            price: Number(v.price),
-            image: imgUrl(v.image) ?? productImage,
-          })),
-        };
-      }),
-    );
+    const fromPicker = (product: PickerProduct, existing?: BundleItem) => {
+      const productImage = imgUrl(product.images?.[0]);
+      const options = (product.options ?? []).filter(
+        (o) => o.name !== "Title",
+      );
+      return {
+        productId: product.id,
+        productTitle: product.title,
+        image: productImage,
+        quantity: existing?.quantity ?? 1,
+        optionName:
+          existing?.optionName ??
+          (options.length === 1 ? options[0].name : product.title),
+        variants: product.variants.map((v) => ({
+          variantId: v.id,
+          title: v.title,
+          price: Number(v.price),
+          image: imgUrl(v.image) ?? productImage,
+        })),
+      };
+    };
+    const byId = new Map(selected.map((p) => [p.id, p]));
+    // Se conservan el orden y los repetidos; los productos nuevos van al final.
+    const kept = items
+      .filter((i) => byId.has(i.productId))
+      .map((i) => fromPicker(byId.get(i.productId)!, i));
+    const added = selected
+      .filter((p) => !items.some((i) => i.productId === p.id))
+      .map((p) => fromPicker(p));
+    setItems([...kept, ...added]);
   }
 
-  const updateItem = (productId: string, patch: Partial<BundleItem>) =>
+  const updateItem = (index: number, patch: Partial<BundleItem>) =>
     setItems((list) =>
-      list.map((i) => (i.productId === productId ? { ...i, ...patch } : i)),
+      list.map((i, n) => (n === index ? { ...i, ...patch } : i)),
     );
+
+  const duplicateItem = (index: number) =>
+    setItems((list) => [
+      ...list.slice(0, index + 1),
+      { ...list[index], quantity: 1 },
+      ...list.slice(index + 1),
+    ]);
 
   function save() {
     const payload: SaveBundleInput = {
@@ -314,24 +337,26 @@ export default function BundleEditor() {
         <s-stack gap="base">
           <s-paragraph color="subdued">
             Si eliges varias variantes de un producto (por ejemplo varios
-            sabores), el cliente podrá escoger cuál quiere en la tienda.
+            sabores), el cliente podrá escoger cuál quiere en la tienda. Para
+            incluir el mismo producto dos veces con elecciones distintas (p. ej.
+            2 proteínas de sabores diferentes), usa el botón de duplicar.
           </s-paragraph>
           {items.length > 0 && (
             <s-stack gap="small">
-              {items.map((item) => {
+              {items.map((item, index) => {
                 const isChoice = item.variants.length > 1;
                 const prices = item.variants.map((v) => v.price);
                 const minPrice = Math.min(...prices);
                 return (
                   <s-box
-                    key={item.productId}
+                    key={`${item.productId}-${index}`}
                     padding="small"
                     borderWidth="base"
                     borderRadius="base"
                   >
                     <s-stack gap="small">
                       <s-grid
-                        gridTemplateColumns="64px 1fr 110px auto"
+                        gridTemplateColumns="64px 1fr 110px auto auto"
                         gap="base"
                         alignItems="center"
                       >
@@ -360,7 +385,7 @@ export default function BundleEditor() {
                           step={1}
                           value={String(item.quantity)}
                           onInput={(e) =>
-                            updateItem(item.productId, {
+                            updateItem(index, {
                               quantity: Math.max(
                                 1,
                                 Math.floor(Number(e.currentTarget.value) || 1),
@@ -370,13 +395,17 @@ export default function BundleEditor() {
                         />
                         <s-button
                           variant="tertiary"
+                          icon="duplicate"
+                          accessibilityLabel={`Agregar otro ${item.productTitle}`}
+                          onClick={() => duplicateItem(index)}
+                        />
+                        <s-button
+                          variant="tertiary"
                           icon="delete"
                           accessibilityLabel={`Quitar ${item.productTitle}`}
                           onClick={() =>
                             setItems((list) =>
-                              list.filter(
-                                (i) => i.productId !== item.productId,
-                              ),
+                              list.filter((_, n) => n !== index),
                             )
                           }
                         />
@@ -393,7 +422,7 @@ export default function BundleEditor() {
                               value={item.optionName}
                               placeholder="Ej. Sabor"
                               onInput={(e) =>
-                                updateItem(item.productId, {
+                                updateItem(index, {
                                   optionName: e.currentTarget.value,
                                 })
                               }

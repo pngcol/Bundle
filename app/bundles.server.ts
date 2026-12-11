@@ -35,6 +35,8 @@ export type BundleConfig = {
   originalTotal: string;
   items: {
     productId: string;
+    /** Posición del producto en el metafield `products` (sin repetidos). */
+    productIndex?: number;
     quantity: number;
     optionName: string | null;
     variantIds: string[];
@@ -207,6 +209,8 @@ export async function getBundle(
   if (!product) return null;
 
   const stored = configItems(product.config?.jsonValue);
+  // Desde la versión 2 un mismo producto puede repetirse en el bundle.
+  const isV1 = product.config?.jsonValue?.version !== 2;
   const allVariantIds = stored.flatMap((i) => i.variantIds);
   const byId = new Map<string, any>();
 
@@ -241,7 +245,7 @@ export async function getBundle(
     const p = variants[0].product;
     // Bundles antiguos guardaban cada sabor como un producto aparte:
     // se agrupan en un solo producto con opción a elegir.
-    const same = items.find((i) => i.productId === p.id);
+    const same = isV1 ? items.find((i) => i.productId === p.id) : undefined;
     if (same) {
       for (const v of variants) {
         if (same.variants.some((x) => x.variantId === v.id)) continue;
@@ -314,16 +318,28 @@ export function buildCombinations(items: BundleItem[]) {
     const k = baseName(item).toLowerCase();
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
+  // Si el mismo producto se repite: "Sabor 1 (Whey)", "Sabor 2 (Whey)".
+  const sameProduct = new Map<string, number>();
+  for (const item of choiceItems) {
+    const k = `${baseName(item).toLowerCase()}|${item.productTitle}`;
+    sameProduct.set(k, (sameProduct.get(k) ?? 0) + 1);
+  }
+  const seenSame = new Map<string, number>();
   const optionNames = new Map<BundleItem, string>();
   for (const item of choiceItems) {
     const name = baseName(item);
-    optionNames.set(
-      item,
-      (counts.get(name.toLowerCase())! > 1
-        ? `${name} (${item.productTitle})`
-        : name
-      ).slice(0, 255),
-    );
+    let label = name;
+    if (counts.get(name.toLowerCase())! > 1) {
+      const k = `${name.toLowerCase()}|${item.productTitle}`;
+      if (sameProduct.get(k)! > 1) {
+        const n = (seenSame.get(k) ?? 0) + 1;
+        seenSame.set(k, n);
+        label = `${name} ${n} (${item.productTitle})`;
+      } else {
+        label = `${name} (${item.productTitle})`;
+      }
+    }
+    optionNames.set(item, label.slice(0, 255));
   }
 
   // Valores únicos dentro de cada opción.
@@ -427,12 +443,16 @@ export async function saveBundle(
   const compareAt = (c: Combination) =>
     c.originalTotal > input.finalPrice ? c.originalTotal.toFixed(2) : null;
 
+  // El metafield de productos no lleva repetidos; cada ítem apunta a su índice.
+  const productIds = Array.from(new Set(input.items.map((i) => i.productId)));
+
   const config: BundleConfig = {
     version: 2,
     finalPrice,
     originalTotal: minOriginal.toFixed(2),
     items: input.items.map((i) => ({
       productId: i.productId,
+      productIndex: productIds.indexOf(i.productId),
       quantity: i.quantity,
       optionName: i.variants.length > 1 ? i.optionName : null,
       variantIds: i.variants.map((v) => v.variantId),
@@ -444,7 +464,7 @@ export async function saveBundle(
       namespace: METAFIELD_NAMESPACE,
       key: "products",
       type: "list.product_reference",
-      value: JSON.stringify(input.items.map((i) => i.productId)),
+      value: JSON.stringify(productIds),
     },
     {
       namespace: METAFIELD_NAMESPACE,
