@@ -42,3 +42,5 @@
 .bundle-items__row--final strong { font-size: 1.2em; }
 .bundle-items__compare { opacity: .6; }
 .bundle-items__savings { color: var(--bundle-accent); font-weight: 700; }
+.bundle-items__units { display: grid; gap: .5rem; }
+.bundle-items__unit { display: flex; flex-direction: column; gap: .3rem; }

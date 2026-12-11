@@ -78,7 +78,31 @@
               <svg class="bundle-items__external" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M11 3a1 1 0 1 0 0 2h2.59l-6.3 6.3a1 1 0 1 0 1.42 1.4L15 6.42V9a1 1 0 1 0 2 0V4a1 1 0 0 0-1-1h-5Z"/><path fill="currentColor" d="M5 5a2 2 0 0 0-2 2v8c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2v-3a1 1 0 1 0-2 0v3H5V7h3a1 1 0 0 0 0-2H5Z"/></svg>
             </a>
 
-            {%- if is_choice -%}
+            {%- if is_choice and item_config.perUnit and item_config.values -%}
+              {%- comment -%}
+                Elección por unidad: un selector por cada unidad. El JS arma la
+                mezcla ("Chocolate x2 + Vainilla") y busca esa variante.
+              {%- endcomment -%}
+              <div class="bundle-items__units" data-mix-position="{{ choice_index }}">
+                <script type="application/json" data-mix-names>{{ item_config.values | json }}</script>
+                {%- for unit in (1..qty) -%}
+                  {%- assign select_id = 'bundle-' | append: block.id | append: '-' | append: choice_index | append: '-' | append: unit -%}
+                  <div class="bundle-items__unit">
+                    <label class="bundle-items__label" for="{{ select_id }}">
+                      {{ option_label }} {{ unit }}<span class="bundle-items__required">*</span>
+                    </label>
+                    <div class="bundle-items__select-wrap">
+                      <select id="{{ select_id }}" class="bundle-items__select" data-unit-select>
+                        {%- for value in item_config.values -%}
+                          <option value="{{ forloop.index0 }}">{{ value }}</option>
+                        {%- endfor -%}
+                      </select>
+                    </div>
+                  </div>
+                {%- endfor -%}
+              </div>
+              {%- assign choice_index = choice_index | plus: 1 -%}
+            {%- elsif is_choice -%}
               {%- assign bundle_option = bundle_product.options_with_values[choice_index] -%}
               {%- assign select_id = 'bundle-' | append: block.id | append: '-' | append: choice_index -%}
               <label class="bundle-items__label" for="{{ select_id }}">

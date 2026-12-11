@@ -9,7 +9,49 @@
     if (!data) return;
     var variants = JSON.parse(data.textContent);
     var selects = root.querySelectorAll("select[data-option-position]");
-    if (!selects.length) return;
+    // Productos con elección por unidad (p. ej. 4 barras de sabores distintos).
+    var mixes = Array.prototype.map.call(
+      root.querySelectorAll("[data-mix-position]"),
+      function (el) {
+        return {
+          position: Number(el.dataset.mixPosition),
+          names: JSON.parse(el.querySelector("[data-mix-names]").textContent),
+          selects: el.querySelectorAll("select[data-unit-select]"),
+        };
+      }
+    );
+    if (!selects.length && !mixes.length) return;
+
+    // Mismo formato que la app: "Chocolate x2 + Vainilla".
+    function mixName(mix) {
+      var counts = mix.names.map(function () { return 0; });
+      mix.selects.forEach(function (s) { counts[Number(s.value)]++; });
+      return mix.names
+        .map(function (name, i) {
+          return counts[i] > 1 ? name + " x" + counts[i] : counts[i] ? name : "";
+        })
+        .filter(Boolean)
+        .join(" + ");
+    }
+
+    // Al cargar, reflejar en los selectores la variante de la URL.
+    function fillMix(mix, value) {
+      if (!value) return;
+      var picks = [];
+      value.split(" + ").forEach(function (part) {
+        var m = part.match(/^(.*) x(\d+)$/);
+        var name = part, qty = 1;
+        if (m && mix.names.indexOf(part) === -1) { name = m[1]; qty = Number(m[2]); }
+        var index = mix.names.indexOf(name);
+        for (var k = 0; k < qty && index !== -1; k++) picks.push(index);
+      });
+      if (picks.length !== mix.selects.length) return;
+      mix.selects.forEach(function (s, i) { s.value = String(picks[i]); });
+    }
+    var initialId = new URLSearchParams(window.location.search).get("variant");
+    var initial = variants.find(function (v) { return String(v.id) === initialId; }) ||
+      variants.find(function (v) { return v.available; }) || variants[0];
+    if (initial) mixes.forEach(function (mix) { fillMix(mix, initial.options[mix.position]); });
 
     var scope = root.closest(".shopify-section") || document;
     var unavailable = root.querySelector("[data-bundle-unavailable]");
@@ -18,6 +60,9 @@
       var values = [];
       selects.forEach(function (s) {
         values[Number(s.dataset.optionPosition)] = s.value;
+      });
+      mixes.forEach(function (mix) {
+        values[mix.position] = mixName(mix);
       });
       return variants.find(function (v) {
         return values.every(function (value, i) {
@@ -57,6 +102,9 @@
 
     selects.forEach(function (s) {
       s.addEventListener("change", apply);
+    });
+    mixes.forEach(function (mix) {
+      mix.selects.forEach(function (s) { s.addEventListener("change", apply); });
     });
     apply();
   }

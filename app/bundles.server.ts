@@ -4,7 +4,12 @@ import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 export const BUNDLE_TAG = "app-bundle";
 export const METAFIELD_NAMESPACE = "bundles_app";
 
-import { MAX_CHOICE_ITEMS, MAX_COMBINATIONS } from "./bundles.shared";
+import {
+  MAX_CHOICE_ITEMS,
+  MAX_COMBINATIONS,
+  choiceCount,
+  mixName,
+} from "./bundles.shared";
 
 type Admin = AdminApiContext;
 
@@ -26,6 +31,8 @@ export type BundleItem = {
   quantity: number;
   /** Nombre de la opción que ve el cliente, p. ej. "Sabor". */
   optionName: string;
+  /** Con cantidad > 1: el cliente elige la variante de cada unidad. */
+  perUnit?: boolean;
   variants: ItemVariant[];
 };
 
@@ -39,6 +46,9 @@ export type BundleConfig = {
     productIndex?: number;
     quantity: number;
     optionName: string | null;
+    perUnit?: boolean;
+    /** Nombres de cada variante tal como aparecen en la opción del bundle. */
+    values?: string[];
     variantIds: string[];
   }[];
 };
@@ -265,6 +275,7 @@ export async function getBundle(
       image: productImage,
       quantity: s.quantity,
       optionName: s.optionName ?? "Opción",
+      perUnit: Boolean(s.perUnit),
       variants: variants.map((v: any) => ({
         variantId: v.id,
         title: v.title,
@@ -355,42 +366,87 @@ export function buildCombinations(items: BundleItem[]) {
     }
   }
 
-  let combos: { picks: Map<BundleItem, ItemVariant> }[] = [
-    { picks: new Map() },
-  ];
+  const isPerUnit = (item: BundleItem) =>
+    Boolean(item.perUnit) && item.quantity > 1;
+  const total = choiceItems.reduce(
+    (n, i) => n * choiceCount(i.variants.length, i.quantity, i.perUnit),
+    1,
+  );
+  if (total > MAX_COMBINATIONS) {
+    throw new Error(
+      `Demasiadas combinaciones (${total}). El máximo es ${MAX_COMBINATIONS}: elige menos variantes.`,
+    );
+  }
+
+  // Opciones de cada producto elegible: una variante, o una mezcla por unidad.
+  type Choice = { name: string; counts: number[] };
+  const choicesOf = new Map<BundleItem, Choice[]>();
+  for (const item of choiceItems) {
+    const n = item.variants.length;
+    const names = item.variants.map((v) => valueNames.get(v.variantId)!);
+    const list: Choice[] = [];
+    if (isPerUnit(item)) {
+      // Mezclas de `quantity` unidades (el orden no importa).
+      const walk = (from: number, left: number, counts: number[]) => {
+        if (left === 0) {
+          list.push({ name: mixName(names, counts), counts: [...counts] });
+          return;
+        }
+        for (let i = from; i < n; i++) {
+          counts[i]++;
+          walk(i, left - 1, counts);
+          counts[i]--;
+        }
+      };
+      walk(0, item.quantity, new Array(n).fill(0));
+    } else {
+      for (let i = 0; i < n; i++) {
+        const counts = new Array(n).fill(0);
+        counts[i] = item.quantity;
+        list.push({ name: names[i], counts });
+      }
+    }
+    for (const c of list) {
+      if (c.name.length > 255) {
+        throw new Error(
+          `Los nombres de las variantes de ${item.productTitle} son demasiado largos para elegir por unidad.`,
+        );
+      }
+    }
+    choicesOf.set(item, list);
+  }
+
+  let combos: { picks: Map<BundleItem, Choice> }[] = [{ picks: new Map() }];
   for (const item of choiceItems) {
     const next: typeof combos = [];
     for (const c of combos) {
-      for (const v of item.variants) {
+      for (const choice of choicesOf.get(item)!) {
         const picks = new Map(c.picks);
-        picks.set(item, v);
+        picks.set(item, choice);
         next.push({ picks });
       }
     }
     combos = next;
-    if (combos.length > MAX_COMBINATIONS) {
-      throw new Error(
-        `Demasiadas combinaciones (${combos.length}). El máximo es ${MAX_COMBINATIONS}: elige menos variantes.`,
-      );
-    }
   }
 
   const combinations: Combination[] = combos.map(({ picks }) => {
     const quantities = new Map<string, number>();
     let originalTotal = 0;
+    const add = (v: ItemVariant, qty: number) => {
+      if (qty <= 0) return;
+      quantities.set(v.variantId, (quantities.get(v.variantId) ?? 0) + qty);
+      originalTotal += v.price * qty;
+    };
     for (const item of items) {
-      const v = item.variants.length > 1 ? picks.get(item)! : item.variants[0];
-      quantities.set(
-        v.variantId,
-        (quantities.get(v.variantId) ?? 0) + item.quantity,
-      );
-      originalTotal += v.price * item.quantity;
+      const pick = picks.get(item);
+      if (pick) item.variants.forEach((v, i) => add(v, pick.counts[i]));
+      else add(item.variants[0], item.quantity);
     }
     return {
       optionValues: choiceItems.length
         ? choiceItems.map((item) => ({
             optionName: optionNames.get(item)!,
-            name: valueNames.get(picks.get(item)!.variantId)!,
+            name: picks.get(item)!.name,
           }))
         : [{ optionName: "Title", name: "Default Title" }],
       components: Array.from(quantities, ([id, quantity]) => ({
@@ -404,13 +460,11 @@ export function buildCombinations(items: BundleItem[]) {
   const productOptions = choiceItems.length
     ? choiceItems.map((item) => ({
         name: optionNames.get(item)!,
-        values: item.variants.map((v) => ({
-          name: valueNames.get(v.variantId)!,
-        })),
+        values: choicesOf.get(item)!.map((c) => ({ name: c.name })),
       }))
     : [{ name: "Title", values: [{ name: "Default Title" }] }];
 
-  return { productOptions, combinations };
+  return { productOptions, combinations, valueNames };
 }
 
 /** Clave para casar una variante creada con su combinación. */
@@ -437,7 +491,9 @@ export async function saveBundle(
   if (!(input.finalPrice >= 0))
     throw new Error("El precio final no es válido.");
 
-  const { productOptions, combinations } = buildCombinations(input.items);
+  const { productOptions, combinations, valueNames } = buildCombinations(
+    input.items,
+  );
   const finalPrice = input.finalPrice.toFixed(2);
   const minOriginal = Math.min(...combinations.map((c) => c.originalTotal));
   const compareAt = (c: Combination) =>
@@ -455,6 +511,11 @@ export async function saveBundle(
       productIndex: productIds.indexOf(i.productId),
       quantity: i.quantity,
       optionName: i.variants.length > 1 ? i.optionName : null,
+      perUnit: i.variants.length > 1 && i.quantity > 1 && Boolean(i.perUnit),
+      values:
+        i.variants.length > 1
+          ? i.variants.map((v) => valueNames.get(v.variantId)!)
+          : undefined,
       variantIds: i.variants.map((v) => v.variantId),
     })),
   };

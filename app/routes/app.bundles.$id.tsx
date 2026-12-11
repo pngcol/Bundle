@@ -15,7 +15,11 @@ import {
   type BundleItem,
   type SaveBundleInput,
 } from "../bundles.server";
-import { MAX_CHOICE_ITEMS } from "../bundles.shared";
+import {
+  MAX_CHOICE_ITEMS,
+  MAX_COMBINATIONS,
+  choiceCount,
+} from "../bundles.shared";
 
 const toGid = (id: string) => `gid://shopify/Product/${id}`;
 
@@ -166,9 +170,12 @@ export default function BundleEditor() {
   const hasPriceRange = items.some(
     (i) => new Set(i.variants.map((v) => v.price)).size > 1,
   );
-  const choiceCount = items.filter((i) => i.variants.length > 1).length;
+  const choiceItemsCount = items.filter((i) => i.variants.length > 1).length;
   const combinations = items.reduce(
-    (n, i) => n * Math.max(1, i.variants.length),
+    (n, i) =>
+      i.variants.length > 1
+        ? n * choiceCount(i.variants.length, i.quantity, i.perUnit)
+        : n,
     1,
   );
   const priceNumber = Number(finalPrice);
@@ -202,14 +209,13 @@ export default function BundleEditor() {
 
     const fromPicker = (product: PickerProduct, existing?: BundleItem) => {
       const productImage = imgUrl(product.images?.[0]);
-      const options = (product.options ?? []).filter(
-        (o) => o.name !== "Title",
-      );
+      const options = (product.options ?? []).filter((o) => o.name !== "Title");
       return {
         productId: product.id,
         productTitle: product.title,
         image: productImage,
         quantity: existing?.quantity ?? 1,
+        perUnit: existing?.perUnit ?? false,
         optionName:
           existing?.optionName ??
           (options.length === 1 ? options[0].name : product.title),
@@ -275,13 +281,14 @@ export default function BundleEditor() {
     fetcher.submit({ intent: "delete" }, { method: "POST" });
   }
 
-  const tooManyChoices = choiceCount > MAX_CHOICE_ITEMS;
+  const tooManyChoices = choiceItemsCount > MAX_CHOICE_ITEMS;
   const canSave =
     title.trim().length > 0 &&
     items.length > 0 &&
     finalPrice !== "" &&
     priceNumber >= 0 &&
-    !tooManyChoices;
+    !tooManyChoices &&
+    combinations <= MAX_COMBINATIONS;
 
   const currentImage = imagePreview ?? bundle.image;
 
@@ -427,6 +434,18 @@ export default function BundleEditor() {
                                 })
                               }
                             />
+                            {item.quantity > 1 && (
+                              <s-checkbox
+                                label={`El cliente elige cada una de las ${item.quantity} unidades por separado`}
+                                details="Ej. 4 barras: 2 de chocolate, 1 de vainilla y 1 de fresa. En la tienda verá un selector por unidad."
+                                checked={item.perUnit || undefined}
+                                onChange={(e) =>
+                                  updateItem(index, {
+                                    perUnit: e.currentTarget.checked,
+                                  })
+                                }
+                              />
+                            )}
                             <s-stack direction="inline" gap="small-300">
                               {item.variants.map((v) => (
                                 <s-badge key={v.variantId}>{v.title}</s-badge>
@@ -447,11 +466,20 @@ export default function BundleEditor() {
               sola variante en los demás.
             </s-banner>
           )}
-          {choiceCount > 0 && !tooManyChoices && (
-            <s-text color="subdued">
-              Se crearán {combinations} combinaciones (variantes del bundle).
-            </s-text>
+          {combinations > MAX_COMBINATIONS && (
+            <s-banner tone="critical">
+              Son {combinations} combinaciones y el máximo es {MAX_COMBINATIONS}
+              . Quita algunas variantes (sabores) o desmarca la elección por
+              unidad.
+            </s-banner>
           )}
+          {choiceItemsCount > 0 &&
+            !tooManyChoices &&
+            combinations <= MAX_COMBINATIONS && (
+              <s-text color="subdued">
+                Se crearán {combinations} combinaciones (variantes del bundle).
+              </s-text>
+            )}
           <s-stack direction="inline" gap="base">
             <s-button onClick={pickProducts} icon="plus">
               {items.length
