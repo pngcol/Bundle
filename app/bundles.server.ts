@@ -72,6 +72,26 @@ async function gql<T = any>(
   return json.data as T;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Shopify bloquea el producto mientras procesa los componentes del bundle
+ * ("This product is currently being modified"). Esperar y reintentar.
+ */
+async function retryWhileLocked<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      const locked = /being modified|try again later/i.test(
+        (error as Error).message,
+      );
+      if (!locked || attempt >= 60) throw error;
+      await sleep(Math.min(1000 + attempt * 500, 4000));
+    }
+  }
+}
+
 function assertNoUserErrors(
   errors: { field?: string[]; message: string }[] | undefined,
 ) {
@@ -557,21 +577,24 @@ export async function saveBundle(
       (v: any) => v.requiresComponents,
     );
     for (const batch of chunk(withComponents, 25)) {
-      const removed = await gql(admin, RELATIONSHIP_MUTATION, {
-        input: batch.map((v: any) => ({
-          parentProductVariantId: v.id,
-          removeAllProductVariantRelationships: true,
-        })),
+      await retryWhileLocked(async () => {
+        const removed = await gql(admin, RELATIONSHIP_MUTATION, {
+          input: batch.map((v: any) => ({
+            parentProductVariantId: v.id,
+            removeAllProductVariantRelationships: true,
+          })),
+        });
+        assertNoUserErrors(
+          removed.productVariantRelationshipBulkUpdate.userErrors,
+        );
       });
-      assertNoUserErrors(
-        removed.productVariantRelationshipBulkUpdate.userErrors,
-      );
     }
   }
 
-  const data = await gql(
-    admin,
-    `#graphql
+  const data = await retryWhileLocked(async () => {
+    const result = await gql(
+      admin,
+      `#graphql
     mutation SetBundle($input: ProductSetInput!, $identifier: ProductSetIdentifiers) {
       productSet(input: $input, identifier: $identifier, synchronous: true) {
         product {
@@ -583,25 +606,27 @@ export async function saveBundle(
         userErrors { field message code }
       }
     }`,
-    {
-      identifier: input.id ? { id: input.id } : undefined,
-      input: {
-        title: input.title,
-        descriptionHtml: input.descriptionHtml,
-        status: input.status,
-        tags: [BUNDLE_TAG],
-        productType: "Bundle",
-        productOptions,
-        variants: combinations.map((c) => ({
-          optionValues: c.optionValues,
-          price: finalPrice,
-          compareAtPrice: compareAt(c),
-        })),
-        metafields,
+      {
+        identifier: input.id ? { id: input.id } : undefined,
+        input: {
+          title: input.title,
+          descriptionHtml: input.descriptionHtml,
+          status: input.status,
+          tags: [BUNDLE_TAG],
+          productType: "Bundle",
+          productOptions,
+          variants: combinations.map((c) => ({
+            optionValues: c.optionValues,
+            price: finalPrice,
+            compareAtPrice: compareAt(c),
+          })),
+          metafields,
+        },
       },
-    },
-  );
-  assertNoUserErrors(data.productSet.userErrors);
+    );
+    assertNoUserErrors(result.productSet.userErrors);
+    return result;
+  });
   const productId = data.productSet.product.id as string;
   const createdVariants: any[] = data.productSet.product.variants.nodes;
 
@@ -628,40 +653,46 @@ export async function saveBundle(
   // Por lotes: con muchas variantes (p. ej. 70 mezclas) un solo llamado
   // puede dejar variantes sin componentes o sin precio.
   for (const batch of chunk(createdVariants, 25)) {
-    const created = await gql(admin, RELATIONSHIP_MUTATION, {
-      input: batch.map((v) => ({
-        parentProductVariantId: v.id,
-        productVariantRelationshipsToCreate: comboFor(v).components,
-        priceInput: { calculation: "FIXED", price: finalPrice },
-      })),
+    await retryWhileLocked(async () => {
+      const created = await gql(admin, RELATIONSHIP_MUTATION, {
+        input: batch.map((v) => ({
+          parentProductVariantId: v.id,
+          productVariantRelationshipsToCreate: comboFor(v).components,
+          priceInput: { calculation: "FIXED", price: finalPrice },
+        })),
+      });
+      assertNoUserErrors(
+        created.productVariantRelationshipBulkUpdate.userErrors,
+      );
     });
-    assertNoUserErrors(created.productVariantRelationshipBulkUpdate.userErrors);
   }
 
   // Reafirmar precio final y precio de comparación, y comprobar que quedó
   // bien en TODAS las variantes (si no, reintentar).
   let pending = createdVariants;
   for (let attempt = 0; attempt < 4 && pending.length; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+    if (attempt > 0) await sleep(1500);
     for (const batch of chunk(pending, 100)) {
-      const priceUpdate = await gql(
-        admin,
-        `#graphql
+      await retryWhileLocked(async () => {
+        const priceUpdate = await gql(
+          admin,
+          `#graphql
         mutation UpdateBundlePrices($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
           productVariantsBulkUpdate(productId: $productId, variants: $variants) {
             userErrors { field message }
           }
         }`,
-        {
-          productId,
-          variants: batch.map((v) => ({
-            id: v.id,
-            price: finalPrice,
-            compareAtPrice: compareAt(comboFor(v)),
-          })),
-        },
-      );
-      assertNoUserErrors(priceUpdate.productVariantsBulkUpdate.userErrors);
+          {
+            productId,
+            variants: batch.map((v) => ({
+              id: v.id,
+              price: finalPrice,
+              compareAtPrice: compareAt(comboFor(v)),
+            })),
+          },
+        );
+        assertNoUserErrors(priceUpdate.productVariantsBulkUpdate.userErrors);
+      });
     }
     const check = await gql(
       admin,
@@ -687,14 +718,18 @@ export async function saveBundle(
       .map((v: any) => createdVariants.find((c) => c.id === v.id))
       .filter(Boolean);
     for (const batch of chunk(noComponents, 25)) {
-      const fixed = await gql(admin, RELATIONSHIP_MUTATION, {
-        input: batch.map((v: any) => ({
-          parentProductVariantId: v.id,
-          productVariantRelationshipsToCreate: comboFor(v).components,
-          priceInput: { calculation: "FIXED", price: finalPrice },
-        })),
+      await retryWhileLocked(async () => {
+        const fixed = await gql(admin, RELATIONSHIP_MUTATION, {
+          input: batch.map((v: any) => ({
+            parentProductVariantId: v.id,
+            productVariantRelationshipsToCreate: comboFor(v).components,
+            priceInput: { calculation: "FIXED", price: finalPrice },
+          })),
+        });
+        assertNoUserErrors(
+          fixed.productVariantRelationshipBulkUpdate.userErrors,
+        );
       });
-      assertNoUserErrors(fixed.productVariantRelationshipBulkUpdate.userErrors);
     }
     pending = createdVariants.filter((v) => wrong.has(v.id));
   }
@@ -780,18 +815,21 @@ async function addMedia(
   media: { originalSource: string; mediaContentType: "IMAGE" }[],
   moveUploadToFront: boolean,
 ) {
-  const data = await gql(
-    admin,
-    `#graphql
+  const data = await retryWhileLocked(async () => {
+    const result = await gql(
+      admin,
+      `#graphql
     mutation AddBundleMedia($product: ProductUpdateInput!, $media: [CreateMediaInput!]) {
       productUpdate(product: $product, media: $media) {
         product { media(first: 250) { nodes { id } } }
         userErrors { field message }
       }
     }`,
-    { product: { id: productId }, media },
-  );
-  assertNoUserErrors(data.productUpdate.userErrors);
+      { product: { id: productId }, media },
+    );
+    assertNoUserErrors(result.productUpdate.userErrors);
+    return result;
+  });
 
   if (moveUploadToFront) {
     const nodes = data.productUpdate.product.media.nodes;
