@@ -24,12 +24,28 @@
       {%- for item_config in config.items -%}
         {%- liquid
           comment
-            Un mismo producto puede aparecer varias veces: productIndex apunta
-            a su posición en la lista de productos (bundles antiguos: el orden).
+            Buscar el producto por su ID (un mismo producto puede repetirse).
+            Bundles antiguos sin productId: se usa el orden de la lista.
           endcomment
-          assign product_index = item_config.productIndex | default: forloop.index0
-          assign item = bundle_items[product_index]
-          if item == blank
+          assign item = nil
+          assign wanted_id = item_config.productId | split: '/' | last | append: ''
+          for p in bundle_items
+            assign p_id = p.id | append: ''
+            if p_id == wanted_id
+              assign item = p
+              break
+            endif
+          endfor
+          if item == nil
+            assign item_index = forloop.index0
+            for p in bundle_items
+              if forloop.index0 == item_index
+                assign item = p
+                break
+              endif
+            endfor
+          endif
+          if item == nil
             continue
           endif
           assign qty = item_config.quantity | default: 1
