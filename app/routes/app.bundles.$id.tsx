@@ -34,6 +34,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         status: "ACTIVE",
         finalPrice: "",
         image: null as string | null,
+        media: [] as { id: string; url: string }[],
         items: [] as BundleItem[],
       },
     };
@@ -119,6 +120,11 @@ export default function BundleEditor() {
   const [items, setItems] = useState<BundleItem[]>(bundle.items);
   const [useComponentImages, setUseComponentImages] = useState(true);
   const [imageFile, setImageFile] = useState<File | null>(null);
+  // Portada elegida entre imágenes ya subidas.
+  const [cover, setCover] = useState<{
+    mediaId?: string;
+    url: string;
+  } | null>(null);
 
   const imagePreview = useMemo(
     () => (imageFile ? URL.createObjectURL(imageFile) : null),
@@ -153,6 +159,7 @@ export default function BundleEditor() {
       });
       // eslint-disable-next-line react-hooks/set-state-in-effect -- limpiar el archivo ya subido
       setImageFile(null);
+      setCover(null);
     } else if (fetcher.data.error) {
       shopify.toast.show(fetcher.data.error, { isError: true });
     }
@@ -263,6 +270,11 @@ export default function BundleEditor() {
       finalPrice: Number(finalPrice),
       useComponentImages,
       items,
+      cover: cover
+        ? cover.mediaId
+          ? { mediaId: cover.mediaId }
+          : { url: cover.url }
+        : null,
     };
     const form = new FormData();
     form.append("intent", "save");
@@ -290,7 +302,35 @@ export default function BundleEditor() {
     !tooManyChoices &&
     combinations <= MAX_COMBINATIONS;
 
-  const currentImage = imagePreview ?? bundle.image;
+  const currentImage = imagePreview ?? cover?.url ?? bundle.image;
+
+  // Imágenes para elegir portada: las del bundle y las de sus productos.
+  const componentImages = Array.from(
+    new Set(items.map((i) => i.image).filter((u): u is string => Boolean(u))),
+  );
+  const isCover = (url: string, mediaId?: string) =>
+    !imageFile &&
+    (cover
+      ? mediaId
+        ? cover.mediaId === mediaId
+        : !cover.mediaId && cover.url === url
+      : Boolean(mediaId) && bundle.media[0]?.id === mediaId);
+  const coverOption = (url: string, mediaId?: string) => (
+    <s-clickable
+      key={mediaId ?? url}
+      onClick={() => {
+        setImageFile(null);
+        setCover({ mediaId, url });
+      }}
+      accessibilityLabel="Usar como portada"
+      borderRadius="base"
+      borderWidth={isCover(url, mediaId) ? "large" : "base"}
+      borderColor={isCover(url, mediaId) ? "strong" : "subdued"}
+      padding="small-500"
+    >
+      <s-image src={url} alt="" aspectRatio="1/1" objectFit="contain" />
+    </s-clickable>
+  );
 
   return (
     <s-page heading={isNew ? "Nuevo bundle" : title || "Bundle"}>
@@ -540,10 +580,29 @@ export default function BundleEditor() {
               borderRadius="base"
             />
           )}
+          {(bundle.media.length > 0 || componentImages.length > 0) && (
+            <s-stack gap="small-300">
+              <s-text type="strong">Elegir una imagen ya subida</s-text>
+              <s-grid gridTemplateColumns="repeat(4, 1fr)" gap="small-300">
+                {bundle.media.map((m) => coverOption(m.url, m.id))}
+                {componentImages.map((url) => coverOption(url))}
+              </s-grid>
+              {cover && (
+                <s-text color="subdued">
+                  {cover.mediaId
+                    ? "Será la portada al guardar."
+                    : "Se agregará al bundle como portada al guardar."}
+                </s-text>
+              )}
+            </s-stack>
+          )}
           <s-drop-zone
-            label={currentImage ? "Cambiar imagen" : "Subir imagen"}
+            label={currentImage ? "O subir una nueva" : "Subir imagen"}
             accept="image/*"
-            onChange={(e) => setImageFile(e.currentTarget.files[0] ?? null)}
+            onChange={(e) => {
+              setCover(null);
+              setImageFile(e.currentTarget.files[0] ?? null);
+            }}
           />
           {imageFile && (
             <s-text color="subdued">

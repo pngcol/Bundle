@@ -218,6 +218,8 @@ export type BundleView = {
   status: string;
   finalPrice: string;
   image: string | null;
+  /** Imágenes que ya tiene el producto bundle (para elegir la portada). */
+  media: { id: string; url: string }[];
   items: BundleItem[];
 };
 
@@ -235,6 +237,7 @@ export async function getBundle(
         descriptionHtml
         status
         featuredMedia { preview { image { url } } }
+        media(first: 50) { nodes { id mediaContentType preview { image { url } } } }
         variants(first: 1) { nodes { id price } }
         config: metafield(namespace: "${METAFIELD_NAMESPACE}", key: "config") { jsonValue }
       }
@@ -318,6 +321,11 @@ export async function getBundle(
     status: product.status,
     finalPrice: product.variants.nodes[0]?.price ?? "0",
     image: product.featuredMedia?.preview?.image?.url ?? null,
+    media: (product.media?.nodes ?? [])
+      .filter(
+        (m: any) => m.mediaContentType === "IMAGE" && m.preview?.image?.url,
+      )
+      .map((m: any) => ({ id: m.id, url: m.preview.image.url })),
     items,
   };
 }
@@ -330,6 +338,11 @@ export type SaveBundleInput = {
   finalPrice: number;
   items: BundleItem[];
   useComponentImages: boolean;
+  /**
+   * Portada elegida entre imágenes ya existentes: una del propio producto
+   * (mediaId) o una de los productos del bundle (url, se agrega).
+   */
+  cover?: { mediaId?: string; url?: string } | null;
 };
 
 type Combination = {
@@ -741,13 +754,17 @@ export async function saveBundle(
 
   // Imágenes: la subida por el usuario va primero.
   const hasUpload = Boolean(imageFile && imageFile.size > 0);
+  const coverUrl = !hasUpload ? (input.cover?.url ?? null) : null;
+  const coverMediaId =
+    !hasUpload && !isNew ? (input.cover?.mediaId ?? null) : null;
   const media: { originalSource: string; mediaContentType: "IMAGE" }[] = [];
+  const urls = new Set<string>();
+  if (coverUrl) urls.add(coverUrl); // la portada elegida va primero
   if (isNew && input.useComponentImages) {
-    const urls = new Set<string>();
     for (const item of input.items) if (item.image) urls.add(item.image);
-    for (const url of urls)
-      media.push({ originalSource: url, mediaContentType: "IMAGE" });
   }
+  for (const url of urls)
+    media.push({ originalSource: url, mediaContentType: "IMAGE" });
   let warning: string | null = null;
   try {
     if (hasUpload) {
@@ -757,8 +774,14 @@ export async function saveBundle(
       });
     }
     if (media.length) {
-      await addMedia(admin, productId, media, !isNew && hasUpload);
+      await addMedia(
+        admin,
+        productId,
+        media,
+        !isNew && (hasUpload || Boolean(coverUrl)),
+      );
     }
+    if (coverMediaId) await moveMediaToFront(admin, productId, coverMediaId);
   } catch (error) {
     // El bundle ya está guardado: un fallo con las imágenes no lo invalida.
     console.warn("No se pudieron agregar las imágenes", error);
@@ -834,23 +857,29 @@ async function addMedia(
   if (moveUploadToFront) {
     const nodes = data.productUpdate.product.media.nodes;
     const uploaded = nodes[nodes.length - media.length];
-    if (uploaded) {
-      try {
-        await gql(
-          admin,
-          `#graphql
-          mutation ReorderBundleMedia($id: ID!, $moves: [MoveInput!]!) {
-            productReorderMedia(id: $id, moves: $moves) {
-              userErrors { field message }
-            }
-          }`,
-          { id: productId, moves: [{ id: uploaded.id, newPosition: "0" }] },
-        );
-      } catch (error) {
-        console.warn("No se pudo mover la imagen al inicio", error);
-      }
-    }
+    if (uploaded) await moveMediaToFront(admin, productId, uploaded.id);
   }
+}
+
+/** Pone una imagen del producto como portada (primera posición). */
+async function moveMediaToFront(
+  admin: Admin,
+  productId: string,
+  mediaId: string,
+) {
+  await retryWhileLocked(async () => {
+    const result = await gql(
+      admin,
+      `#graphql
+      mutation ReorderBundleMedia($id: ID!, $moves: [MoveInput!]!) {
+        productReorderMedia(id: $id, moves: $moves) {
+          userErrors { field message }
+        }
+      }`,
+      { id: productId, moves: [{ id: mediaId, newPosition: "0" }] },
+    );
+    assertNoUserErrors(result.productReorderMedia.userErrors);
+  });
 }
 
 /**
