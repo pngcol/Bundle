@@ -32,3 +32,14 @@ export function mixName(names: string[], counts: number[]) {
     .filter(Boolean)
     .join(" + ");
 }
+
+/**
+ * Precio "real" de un producto para el valor por separado del bundle:
+ * el más alto entre el precio de venta y el precio tachado (comparación).
+ */
+export function referencePrice(v: {
+  price: number;
+  compareAtPrice?: number | null;
+}) {
+  return Math.max(v.price, v.compareAtPrice ?? 0);
+}

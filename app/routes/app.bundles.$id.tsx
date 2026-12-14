@@ -19,6 +19,7 @@ import {
   MAX_CHOICE_ITEMS,
   MAX_COMBINATIONS,
   choiceCount,
+  referencePrice,
 } from "../bundles.shared";
 
 const toGid = (id: string) => `gid://shopify/Product/${id}`;
@@ -82,6 +83,7 @@ type PickerVariant = {
   id: string;
   title: string;
   price: string;
+  compareAtPrice?: string | null;
   image?: PickerImage;
 };
 type PickerProduct = {
@@ -169,13 +171,13 @@ export default function BundleEditor() {
   const originalTotal = useMemo(
     () =>
       items.reduce(
-        (s, i) => s + Math.min(...i.variants.map((v) => v.price)) * i.quantity,
+        (s, i) => s + Math.min(...i.variants.map(referencePrice)) * i.quantity,
         0,
       ),
     [items],
   );
   const hasPriceRange = items.some(
-    (i) => new Set(i.variants.map((v) => v.price)).size > 1,
+    (i) => new Set(i.variants.map(referencePrice)).size > 1,
   );
   const choiceItemsCount = items.filter((i) => i.variants.length > 1).length;
   const combinations = items.reduce(
@@ -230,6 +232,7 @@ export default function BundleEditor() {
           variantId: v.id,
           title: v.title,
           price: Number(v.price),
+          compareAtPrice: v.compareAtPrice ? Number(v.compareAtPrice) : null,
           image: imgUrl(v.image) ?? productImage,
         })),
       };
@@ -392,7 +395,7 @@ export default function BundleEditor() {
             <s-stack gap="small">
               {items.map((item, index) => {
                 const isChoice = item.variants.length > 1;
-                const prices = item.variants.map((v) => v.price);
+                const prices = item.variants.map(referencePrice);
                 const minPrice = Math.min(...prices);
                 return (
                   <s-box

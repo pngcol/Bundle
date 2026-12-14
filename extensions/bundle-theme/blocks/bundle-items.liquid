@@ -110,7 +110,24 @@
                     <div class="bundle-items__select-wrap">
                       <select id="{{ select_id }}" class="bundle-items__select" data-unit-select>
                         {%- for value in item_config.values -%}
-                          <option value="{{ forloop.index0 }}">{{ value }}</option>
+                          {%- liquid
+                            comment
+                              Ocultar los sabores agotados de la barra.
+                            endcomment
+                            assign value_index = forloop.index0
+                            assign comp_id = item_config.variantIds[value_index] | split: '/' | last
+                            assign comp_available = true
+                            for v in item.variants
+                              assign v_id = v.id | append: ''
+                              if v_id == comp_id
+                                assign comp_available = v.available
+                                break
+                              endif
+                            endfor
+                          -%}
+                          {%- if comp_available -%}
+                            <option value="{{ value_index }}">{{ value }}</option>
+                          {%- endif -%}
                         {%- endfor -%}
                       </select>
                     </div>

@@ -9,6 +9,7 @@ import {
   MAX_COMBINATIONS,
   choiceCount,
   mixName,
+  referencePrice,
 } from "./bundles.shared";
 
 type Admin = AdminApiContext;
@@ -17,6 +18,8 @@ export type ItemVariant = {
   variantId: string;
   title: string;
   price: number;
+  /** Precio tachado del producto (si tiene). */
+  compareAtPrice?: number | null;
   image: string | null;
 };
 
@@ -263,6 +266,7 @@ export async function getBundle(
             id
             title
             price
+            compareAtPrice
             image { url }
             product {
               id
@@ -292,6 +296,7 @@ export async function getBundle(
           variantId: v.id,
           title: v.title,
           price: Number(v.price),
+          compareAtPrice: v.compareAtPrice ? Number(v.compareAtPrice) : null,
           image: v.image?.url ?? same.image,
         });
       }
@@ -309,6 +314,7 @@ export async function getBundle(
         variantId: v.id,
         title: v.title,
         price: Number(v.price),
+        compareAtPrice: v.compareAtPrice ? Number(v.compareAtPrice) : null,
         image: v.image?.url ?? productImage,
       })),
     });
@@ -474,7 +480,7 @@ export function buildCombinations(items: BundleItem[]) {
     const add = (v: ItemVariant, qty: number) => {
       if (qty <= 0) return;
       quantities.set(v.variantId, (quantities.get(v.variantId) ?? 0) + qty);
-      originalTotal += v.price * qty;
+      originalTotal += referencePrice(v) * qty;
     };
     for (const item of items) {
       const pick = picks.get(item);
@@ -529,6 +535,9 @@ export async function saveBundle(
     throw new Error("Agrega al menos un producto al bundle.");
   if (!(input.finalPrice >= 0))
     throw new Error("El precio final no es válido.");
+
+  // Precios actuales desde Shopify (no los que traía el editor).
+  input = { ...input, items: await withCurrentPrices(admin, input.items) };
 
   const { productOptions, combinations, valueNames } = buildCombinations(
     input.items,
@@ -794,6 +803,41 @@ export async function saveBundle(
     warning = warning ? `${warning} ${publishWarning}` : publishWarning;
 
   return { productId, warning };
+}
+
+/** Actualiza precio y precio tachado de cada variante con los de Shopify. */
+async function withCurrentPrices(
+  admin: Admin,
+  items: BundleItem[],
+): Promise<BundleItem[]> {
+  const ids = Array.from(
+    new Set(items.flatMap((i) => i.variants.map((v) => v.variantId))),
+  );
+  const prices = new Map<
+    string,
+    { price: number; compareAtPrice: number | null }
+  >();
+  for (const batch of chunk(ids, 250)) {
+    const data = await gql(
+      admin,
+      `#graphql
+      query BundleComponentPrices($ids: [ID!]!) {
+        nodes(ids: $ids) { ... on ProductVariant { id price compareAtPrice } }
+      }`,
+      { ids: batch },
+    );
+    for (const n of data.nodes) {
+      if (!n?.id) continue;
+      prices.set(n.id, {
+        price: Number(n.price),
+        compareAtPrice: n.compareAtPrice ? Number(n.compareAtPrice) : null,
+      });
+    }
+  }
+  return items.map((item) => ({
+    ...item,
+    variants: item.variants.map((v) => ({ ...v, ...prices.get(v.variantId) })),
+  }));
 }
 
 /** Sube un archivo a Shopify (staged upload) y devuelve su URL de recurso. */

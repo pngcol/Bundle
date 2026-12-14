@@ -46,10 +46,26 @@
         for (var k = 0; k < qty && index !== -1; k++) picks.push(index);
       });
       if (picks.length !== mix.selects.length) return;
+      // Si algún sabor de esa variante está oculto (agotado), no aplicarla.
+      var ok = Array.prototype.every.call(mix.selects, function (s, i) {
+        return !!s.querySelector('option[value="' + picks[i] + '"]');
+      });
+      if (!ok) return;
       mix.selects.forEach(function (s, i) { s.value = String(picks[i]); });
     }
+    // Opciones normales: ocultar los valores sin ninguna variante disponible.
+    selects.forEach(function (s) {
+      var position = Number(s.dataset.optionPosition);
+      Array.prototype.slice.call(s.options).forEach(function (o) {
+        var available = variants.some(function (v) {
+          return v.available && v.options[position] === o.value;
+        });
+        if (!available && s.options.length > 1) o.remove();
+      });
+    });
+
     var initialId = new URLSearchParams(window.location.search).get("variant");
-    var initial = variants.find(function (v) { return String(v.id) === initialId; }) ||
+    var initial = variants.find(function (v) { return String(v.id) === initialId && v.available; }) ||
       variants.find(function (v) { return v.available; }) || variants[0];
     if (initial) mixes.forEach(function (mix) { fillMix(mix, initial.options[mix.position]); });
 
