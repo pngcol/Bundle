@@ -4,7 +4,13 @@ import type {
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { redirect, useFetcher, useLoaderData, useNavigate } from "react-router";
+import {
+  redirect,
+  useFetcher,
+  useLoaderData,
+  useLocation,
+  useNavigate,
+} from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
@@ -27,7 +33,24 @@ const toGid = (id: string) => `gid://shopify/Product/${id}`;
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const { admin } = await authenticate.admin(request);
   if (params.id === "new") {
+    // Duplicar: un bundle nuevo con todo copiado de otro.
+    const from = new URL(request.url).searchParams.get("from");
+    if (from && /^\d+$/.test(from)) {
+      const source = await getBundle(admin, toGid(from));
+      if (source) {
+        return {
+          bundle: {
+            ...source,
+            id: null as string | null,
+            title: `${source.title} (copia)`,
+            media: [] as { id: string; url: string }[],
+          },
+          copiedImage: source.image,
+        };
+      }
+    }
     return {
+      copiedImage: null as string | null,
       bundle: {
         id: null as string | null,
         title: "",
@@ -42,7 +65,10 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   }
   const bundle = await getBundle(admin, toGid(params.id!));
   if (!bundle) throw new Response("Bundle no encontrado", { status: 404 });
-  return { bundle: { ...bundle, id: bundle.id as string | null } };
+  return {
+    bundle: { ...bundle, id: bundle.id as string | null },
+    copiedImage: null as string | null,
+  };
 };
 
 export const action = async ({ request, params }: ActionFunctionArgs) => {
@@ -104,8 +130,14 @@ const money = (n: number) =>
 
 const isDefaultTitle = (t: string) => !t || t === "Default Title";
 
-export default function BundleEditor() {
-  const { bundle } = useLoaderData<typeof loader>();
+export default function BundleRoute() {
+  // Clave por URL: al ir de un bundle a su copia el formulario se reinicia.
+  const location = useLocation();
+  return <BundleEditor key={location.pathname + location.search} />;
+}
+
+function BundleEditor() {
+  const { bundle, copiedImage } = useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>();
   const shopify = useAppBridge();
   const navigate = useNavigate();
@@ -126,7 +158,7 @@ export default function BundleEditor() {
   const [cover, setCover] = useState<{
     mediaId?: string;
     url: string;
-  } | null>(null);
+  } | null>(copiedImage ? { url: copiedImage } : null);
 
   const imagePreview = useMemo(
     () => (imageFile ? URL.createObjectURL(imageFile) : null),
@@ -349,6 +381,16 @@ export default function BundleEditor() {
       >
         Guardar
       </s-button>
+      {!isNew && (
+        <s-button
+          slot="secondary-actions"
+          onClick={() =>
+            navigate(`/app/bundles/new?from=${bundle.id!.split("/").pop()}`)
+          }
+        >
+          Duplicar
+        </s-button>
+      )}
       {!isNew && (
         <s-button
           slot="secondary-actions"

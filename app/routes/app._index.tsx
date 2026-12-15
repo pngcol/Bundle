@@ -164,6 +164,7 @@ export default function BundlesIndex() {
                   Valor por separado
                 </s-table-header>
                 <s-table-header>Estado</s-table-header>
+                <s-table-header>Acciones</s-table-header>
               </s-table-header-row>
               <s-table-body>
                 {bundles.map((b) => (
@@ -204,6 +205,13 @@ export default function BundlesIndex() {
                             ? "Borrador"
                             : "Archivado"}
                       </s-badge>
+                    </s-table-cell>
+                    <s-table-cell>
+                      <s-link
+                        href={`/app/bundles/new?from=${b.id.split("/").pop()}`}
+                      >
+                        Duplicar
+                      </s-link>
                     </s-table-cell>
                   </s-table-row>
                 ))}
