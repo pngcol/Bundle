@@ -69,6 +69,7 @@
       variants.find(function (v) { return v.available; }) || variants[0];
     if (initial) mixes.forEach(function (mix) { fillMix(mix, initial.options[mix.position]); });
 
+    var anyAvailable = variants.some(function (v) { return v.available; });
     var scope = root.closest(".shopify-section") || document;
     var unavailable = root.querySelector("[data-bundle-unavailable]");
 
@@ -107,7 +108,9 @@
           button.disabled = !variant.available;
         });
 
-      if (unavailable) unavailable.hidden = variant.available;
+      // Si no hay ninguna variante disponible (bundle agotado o marcado como
+      // no disponible) no se invita a "elegir otra opción".
+      if (unavailable) unavailable.hidden = variant.available || !anyAvailable;
 
       try {
         var url = new URL(window.location.href);
