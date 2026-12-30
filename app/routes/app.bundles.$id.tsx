@@ -56,6 +56,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         title: "",
         descriptionHtml: "",
         status: "ACTIVE",
+        available: true,
         finalPrice: "",
         image: null as string | null,
         media: [] as { id: string; url: string }[],
@@ -150,6 +151,7 @@ function BundleEditor() {
   const [status, setStatus] = useState(
     bundle.status === "DRAFT" ? "DRAFT" : "ACTIVE",
   );
+  const [available, setAvailable] = useState(bundle.available !== false);
   const [finalPrice, setFinalPrice] = useState(bundle.finalPrice);
   const [items, setItems] = useState<BundleItem[]>(bundle.items);
   const [useComponentImages, setUseComponentImages] = useState(true);
@@ -302,6 +304,7 @@ function BundleEditor() {
             .join("")
         : "",
       status: status as "ACTIVE" | "DRAFT",
+      available,
       finalPrice: Number(finalPrice),
       useComponentImages,
       items,
@@ -673,6 +676,16 @@ function BundleEditor() {
           <s-option value="ACTIVE">Activo</s-option>
           <s-option value="DRAFT">Borrador</s-option>
         </s-select>
+        <s-checkbox
+          label="Disponible para la venta"
+          details={
+            available
+              ? "Se puede comprar mientras haya stock de sus productos."
+              : "Saldrá agotado en la tienda aunque haya stock de sus productos."
+          }
+          checked={available || undefined}
+          onChange={(e) => setAvailable(e.currentTarget.checked)}
+        />
       </s-section>
 
       {!isNew && (

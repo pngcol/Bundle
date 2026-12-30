@@ -176,7 +176,7 @@
       {%- endfor -%}
     </ul>
 
-    <p class="bundle-items__unavailable" data-bundle-unavailable {% if bundle_variant.available %}hidden{% endif %}>
+    <p class="bundle-items__unavailable" data-bundle-unavailable {% if bundle_variant.available or bundle_product.available == false %}hidden{% endif %}>
       {{ block.settings.unavailable_text }}
     </p>
 

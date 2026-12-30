@@ -196,15 +196,20 @@ export default function BundlesIndex() {
                     <s-table-cell>{money(b.price)}</s-table-cell>
                     <s-table-cell>{money(b.compareAtPrice)}</s-table-cell>
                     <s-table-cell>
-                      <s-badge
-                        tone={b.status === "ACTIVE" ? "success" : "neutral"}
-                      >
-                        {b.status === "ACTIVE"
-                          ? "Activo"
-                          : b.status === "DRAFT"
-                            ? "Borrador"
-                            : "Archivado"}
-                      </s-badge>
+                      <s-stack direction="inline" gap="small-200">
+                        <s-badge
+                          tone={b.status === "ACTIVE" ? "success" : "neutral"}
+                        >
+                          {b.status === "ACTIVE"
+                            ? "Activo"
+                            : b.status === "DRAFT"
+                              ? "Borrador"
+                              : "Archivado"}
+                        </s-badge>
+                        {!b.available && (
+                          <s-badge tone="warning">No disponible</s-badge>
+                        )}
+                      </s-stack>
                     </s-table-cell>
                     <s-table-cell>
                       <s-link

@@ -3,6 +3,11 @@ import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 
 export const BUNDLE_TAG = "app-bundle";
 export const METAFIELD_NAMESPACE = "bundles_app";
+/**
+ * Producto oculto, sin stock, que se agrega como componente a los bundles
+ * marcados como "no disponibles": así Shopify los da por agotados.
+ */
+export const CONTROL_TAG = "app-bundle-control";
 
 import {
   MAX_CHOICE_ITEMS,
@@ -42,6 +47,8 @@ export type BundleItem = {
 export type BundleConfig = {
   version: 2;
   finalPrice: string;
+  /** false: el bundle se muestra agotado aunque haya stock de sus productos. */
+  available?: boolean;
   originalTotal: string;
   items: {
     productId: string;
@@ -163,6 +170,7 @@ export type BundleListItem = {
   id: string;
   title: string;
   status: string;
+  available: boolean;
   image: string | null;
   price: string;
   compareAtPrice: string | null;
@@ -207,6 +215,7 @@ export async function listBundles(admin: Admin): Promise<BundleListItem[]> {
     id: p.id,
     title: p.title,
     status: p.status,
+    available: p.config?.jsonValue?.available !== false,
     image: p.featuredMedia?.preview?.image?.url ?? null,
     price: p.variants.nodes[0]?.price ?? "0",
     compareAtPrice: p.variants.nodes[0]?.compareAtPrice ?? null,
@@ -219,6 +228,8 @@ export type BundleView = {
   title: string;
   descriptionHtml: string;
   status: string;
+  /** Disponible para la venta (si no, sale agotado). */
+  available: boolean;
   finalPrice: string;
   image: string | null;
   /** Imágenes que ya tiene el producto bundle (para elegir la portada). */
@@ -325,6 +336,7 @@ export async function getBundle(
     title: product.title,
     descriptionHtml: product.descriptionHtml ?? "",
     status: product.status,
+    available: product.config?.jsonValue?.available !== false,
     finalPrice: product.variants.nodes[0]?.price ?? "0",
     image: product.featuredMedia?.preview?.image?.url ?? null,
     media: (product.media?.nodes ?? [])
@@ -341,6 +353,8 @@ export type SaveBundleInput = {
   title: string;
   descriptionHtml: string;
   status: "ACTIVE" | "DRAFT";
+  /** false: el bundle queda agotado (se le agrega el producto de control). */
+  available?: boolean;
   finalPrice: number;
   items: BundleItem[];
   useComponentImages: boolean;
@@ -525,6 +539,58 @@ const RELATIONSHIP_MUTATION = `#graphql
     }
   }`;
 
+/**
+ * Variante del producto de control: sin stock y con inventario rastreado,
+ * oculta en la tienda. Se crea la primera vez que hace falta.
+ */
+async function ensureControlVariant(admin: Admin): Promise<string> {
+  const found = await gql(
+    admin,
+    `#graphql
+    query ControlProduct($query: String!) {
+      products(first: 1, query: $query) { nodes { variants(first: 1) { nodes { id } } } }
+    }`,
+    { query: `tag:${CONTROL_TAG}` },
+  );
+  const existing = found.products.nodes[0]?.variants.nodes[0]?.id;
+  if (existing) return existing;
+
+  const created = await gql(
+    admin,
+    `#graphql
+    mutation CreateControlProduct($input: ProductSetInput!) {
+      productSet(input: $input, synchronous: true) {
+        product { variants(first: 1) { nodes { id } } }
+        userErrors { field message code }
+      }
+    }`,
+    {
+      input: {
+        title: "Easy Bundle · Control de disponibilidad (no editar)",
+        descriptionHtml:
+          "<p>Lo usa la app Easy Bundle para marcar bundles como no disponibles. " +
+          "No le agregues inventario, no lo publiques y no lo borres.</p>",
+        status: "ACTIVE",
+        tags: [CONTROL_TAG],
+        productOptions: [
+          { name: "Title", values: [{ name: "Default Title" }] },
+        ],
+        variants: [
+          {
+            optionValues: [{ optionName: "Title", name: "Default Title" }],
+            price: "0.00",
+            taxable: false,
+            inventoryPolicy: "DENY",
+            inventoryItem: { tracked: true, requiresShipping: false },
+          },
+        ],
+      },
+    },
+  );
+  assertNoUserErrors(created.productSet.userErrors);
+  return created.productSet.product.variants.nodes[0].id;
+}
+
 export async function saveBundle(
   admin: Admin,
   input: SaveBundleInput,
@@ -550,9 +616,13 @@ export async function saveBundle(
   // El metafield de productos no lleva repetidos; cada ítem apunta a su índice.
   const productIds = Array.from(new Set(input.items.map((i) => i.productId)));
 
+  const available = input.available !== false;
+  const controlVariantId = available ? null : await ensureControlVariant(admin);
+
   const config: BundleConfig = {
     version: 2,
     finalPrice,
+    available,
     originalTotal: minOriginal.toFixed(2),
     items: input.items.map((i) => ({
       productId: i.productId,
@@ -669,6 +739,11 @@ export async function saveBundle(
     if (!combo) throw new Error("No se pudo mapear una variante del bundle.");
     return combo;
   };
+  // No disponible: cada variante lleva además el producto de control (sin stock).
+  const componentsFor = (v: any) =>
+    controlVariantId
+      ? [...comboFor(v).components, { id: controlVariantId, quantity: 1 }]
+      : comboFor(v).components;
 
   // Bundle nativo: cada variante del bundle queda compuesta por sus productos,
   // con precio FIJO (si no, Shopify usa la suma de los productos).
@@ -679,7 +754,7 @@ export async function saveBundle(
       const created = await gql(admin, RELATIONSHIP_MUTATION, {
         input: batch.map((v) => ({
           parentProductVariantId: v.id,
-          productVariantRelationshipsToCreate: comboFor(v).components,
+          productVariantRelationshipsToCreate: componentsFor(v),
           priceInput: { calculation: "FIXED", price: finalPrice },
         })),
       });
@@ -744,7 +819,7 @@ export async function saveBundle(
         const fixed = await gql(admin, RELATIONSHIP_MUTATION, {
           input: batch.map((v: any) => ({
             parentProductVariantId: v.id,
-            productVariantRelationshipsToCreate: comboFor(v).components,
+            productVariantRelationshipsToCreate: componentsFor(v),
             priceInput: { calculation: "FIXED", price: finalPrice },
           })),
         });
